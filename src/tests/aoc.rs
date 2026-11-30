@@ -279,7 +279,7 @@ mod tests_aoc {
 
         let mut problem = Problem::new(OptimizationDirection::Minimize);
         let vars: Vec<Variable> = (0..button_count)
-            .map(|_| problem.add_integer_var(1.0, (0, i32::MAX)))
+            .map(|_| problem.add_integer_var(1.0, (0.0, i32::MAX as f64)))
             .collect();
 
         let mut counter_changing_button_indices = vec![Vec::new(); counter_count];

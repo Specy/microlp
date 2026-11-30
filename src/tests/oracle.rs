@@ -74,7 +74,7 @@ impl Model {
             .iter()
             .map(|v| {
                 if v.integer {
-                    problem.add_integer_var(v.obj, (v.lo as i32, v.hi as i32))
+                    problem.add_integer_var(v.obj, (v.lo, v.hi))
                 } else {
                     problem.add_var(v.obj, (v.lo, v.hi))
                 }
@@ -100,8 +100,8 @@ impl Model {
         for (j, v) in self.vars.iter().enumerate() {
             if v.integer {
                 lines.push(format!(
-                    "let x{j} = problem.add_integer_var({:?}, ({}, {}));",
-                    v.obj, v.lo as i32, v.hi as i32
+                    "let x{j} = problem.add_integer_var({:?}, ({:?}, {:?}));",
+                    v.obj, v.lo, v.hi
                 ));
             } else {
                 lines.push(format!(

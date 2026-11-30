@@ -573,11 +573,8 @@ fn unbounded_cases(cases: &mut Vec<Case>) {
         10,
         || {
             let mut b = Builder::new(Minimize);
-            // The unbounded direction rides the REAL var: `add_integer_var`'s
-            // i32 bounds are finite, so an "unbounded" integer with them is
-            // pinned at i32::MIN (the first version of this case expected
-            // Unbounded and got the finite -2^31 optimum instead). The
-            // integer-ray cases below use `add_integer_var_f64`.
+            // The unbounded direction rides the REAL var. The integer-ray
+            // cases below give the integer an infinite bound instead.
             let x = b.integer(0.0, 0, 10);
             let y = b.real(1.0, f64::NEG_INFINITY, f64::INFINITY);
             b.constraint(&[(x, 1.0), (y, -1.0)], Ge, -3.0); // y <= x + 3: no floor

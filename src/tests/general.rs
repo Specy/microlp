@@ -136,7 +136,7 @@ mod tests_general {
                     let mut problem = Problem::new(OptimizationDirection::Minimize);
                     let x = problem.add_var(1.0, (0.0, 10.0));
                     if milp {
-                        problem.add_integer_var(1.0, (0, 0));
+                        problem.add_integer_var(1.0, (0.0, 0.0));
                     }
                     problem.add_constraint(row(x), op, rhs);
                     let got = problem
@@ -183,7 +183,7 @@ mod tests_general {
                         let y = problem.add_var(1.0, (0.0, 5.0));
                         let x = problem.add_var(cost, (0.0, 1.0));
                         if milp {
-                            problem.add_integer_var(1.0, (0, 3));
+                            problem.add_integer_var(1.0, (0.0, 3.0));
                         }
                         problem.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Ge, 1.0);
                         let label =
@@ -262,7 +262,7 @@ mod tests_general {
                     let y = problem.add_var(1.0, (0.0, 5.0));
                     let x = problem.add_var(1.0, (min, max));
                     if milp {
-                        problem.add_integer_var(1.0, (0, 3));
+                        problem.add_integer_var(1.0, (0.0, 3.0));
                     }
                     problem.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Ge, 1.0);
                     let label = format!("[{min}, {max}], {direction:?}, milp {milp}");
@@ -313,7 +313,7 @@ mod tests_general {
                     let y = problem.add_var(1.0, (0.0, 5.0));
                     let x = problem.add_var(1.0, (0.0, 1.0));
                     if milp {
-                        problem.add_integer_var(1.0, (0, 3));
+                        problem.add_integer_var(1.0, (0.0, 3.0));
                     }
                     problem.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Ge, 1.0);
                     (problem, x, y)
@@ -400,7 +400,7 @@ mod tests_general {
             let mut problem = Problem::new(OptimizationDirection::Minimize);
             let x = problem.add_var(1.0, (0.0, 5.0));
             if milp {
-                problem.add_integer_var(1.0, (0, 3));
+                problem.add_integer_var(1.0, (0.0, 3.0));
             }
             problem.add_constraint([(x, 1.0)], ComparisonOp::Ge, 1.0);
             let solved = solution(problem.solve().unwrap());
@@ -650,14 +650,14 @@ mod tests_general {
         let inf = f64::INFINITY;
         {
             let mut problem = Problem::new(OptimizationDirection::Minimize);
-            let n = problem.add_integer_var(1.0, (0, 10));
+            let n = problem.add_integer_var(1.0, (0.0, 10.0));
             let _f = problem.add_var(0.0, (-inf, inf));
             problem.add_constraint([(n, 2.0)], ComparisonOp::Ge, 3.0);
             assert_eq!(solution(problem.solve().unwrap()).objective(), 2.0);
         }
         {
             let mut problem = Problem::new(OptimizationDirection::Maximize);
-            let z = problem.add_integer_var(1.0, (0, 10));
+            let z = problem.add_integer_var(1.0, (0.0, 10.0));
             let w = problem.add_var(0.0, (-inf, inf));
             problem.add_constraint([(w, 1.0), (z, -1.0)], ComparisonOp::Le, 1.0);
             problem.add_constraint([(z, 1.0)], ComparisonOp::Le, 2.5);
@@ -866,8 +866,8 @@ mod tests_general {
         // Define variables with their objective coefficients
         let x = problem.add_var(50.0, (2.0, f64::INFINITY)); // x ≥ 0
         let y = problem.add_var(40.0, (0.0, 7.0)); // y ≥ 0
-        let z = problem.add_integer_var(45.0, (0, i32::MAX)); // z ≥ 0 and integer
-                                                              // Machine time constraint: 3x + 2y + z ≤ 20
+        let z = problem.add_integer_var(45.0, (0.0, i32::MAX as f64)); // z ≥ 0 and integer
+                                                                       // Machine time constraint: 3x + 2y + z ≤ 20
         problem.add_constraint(&[(x, 3.0), (y, 2.0), (z, 1.0)], ComparisonOp::Le, 20.0);
 
         // Labor time constraint: 2x + y + 3z ≤ 15
@@ -1048,7 +1048,7 @@ mod tests_general {
             .iter()
             .map(|&(obj, lo, hi, integer)| {
                 if integer {
-                    problem.add_integer_var(obj, (lo as i32, hi as i32))
+                    problem.add_integer_var(obj, (lo, hi))
                 } else {
                     problem.add_var(obj, (lo, hi))
                 }

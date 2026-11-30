@@ -189,7 +189,7 @@ fn recalcs_with_pending_etas_match_a_fresh_factorization() {
 fn solve_integer_singular_var() {
     init();
     let mut problem = Problem::new(OptimizationDirection::Minimize);
-    let x = problem.add_integer_var(1.0, (0, 10));
+    let x = problem.add_integer_var(1.0, (0.0, 10.0));
     problem.add_constraint([(x, 30.0)], ComparisonOp::Ge, 90.0);
     assert!(
         (problem
@@ -204,7 +204,7 @@ fn solve_integer_singular_var() {
     );
 
     let mut problem = Problem::new(OptimizationDirection::Minimize);
-    let x = problem.add_integer_var(1.0, (0, 10));
+    let x = problem.add_integer_var(1.0, (0.0, 10.0));
     problem.add_constraint([(x, 30.0)], ComparisonOp::Ge, 91.0);
     assert!(
         (problem
@@ -219,7 +219,7 @@ fn solve_integer_singular_var() {
     );
 
     let mut problem = Problem::new(OptimizationDirection::Maximize);
-    let x = problem.add_integer_var(1.0, (0, 10));
+    let x = problem.add_integer_var(1.0, (0.0, 10.0));
     problem.add_constraint([(x, 30.0)], ComparisonOp::Le, 90.0);
     assert!(
         (problem
@@ -234,7 +234,7 @@ fn solve_integer_singular_var() {
     );
 
     let mut problem = Problem::new(OptimizationDirection::Maximize);
-    let x = problem.add_integer_var(1.0, (0, 10));
+    let x = problem.add_integer_var(1.0, (0.0, 10.0));
     problem.add_constraint([(x, 30.0)], ComparisonOp::Le, 91.0);
     assert!(
         (problem
@@ -259,9 +259,9 @@ fn solve_powers_integer() {
     let log3 = 3_f64.log2();
     let log5 = 5_f64.log2();
     let mut problem = Problem::new(OptimizationDirection::Minimize);
-    let p2 = problem.add_integer_var(log2, (0, 100));
-    let p3 = problem.add_integer_var(log3, (0, 100));
-    let p5 = problem.add_integer_var(log5, (0, 100));
+    let p2 = problem.add_integer_var(log2, (0.0, 100.0));
+    let p3 = problem.add_integer_var(log3, (0.0, 100.0));
+    let p5 = problem.add_integer_var(log5, (0.0, 100.0));
     problem.add_constraint(
         &[(p2, log2), (p3, log3), (p5, log5)],
         ComparisonOp::Ge,

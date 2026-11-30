@@ -102,40 +102,42 @@ impl Problem {
     ///
     /// `obj_coeff` is the variable's objective coefficient. If it is NaN or
     /// infinite, the solve returns [`Error::InvalidOperation`]. `min` and
-    /// `max` are inclusive bounds. [`i32::MIN`] and [`i32::MAX`] are finite
-    /// bounds like any other: a problem whose objective improves along the
-    /// variable without limit has its optimum there, not
-    /// [`Error::Unbounded`]. For an integer variable with no bound on a side,
-    /// use [`Problem::add_integer_var_f64`] with an infinite bound.
-    pub fn add_integer_var(&mut self, obj_coeff: f64, (min, max): (i32, i32)) -> Variable {
-        self.internal_add_var(obj_coeff, (min as f64, max as f64), VarDomain::Integer)
-    }
-
-    /// Adds an integer-valued variable with `f64` bounds, which may be
-    /// infinite: [`f64::NEG_INFINITY`] or [`f64::INFINITY`] leaves that side
-    /// unbounded, so the objective improving along the variable without limit
-    /// gives [`Error::Unbounded`]. A finite bound must be a whole number;
-    /// a fractional or NaN one, or `min` at `+inf` or `max` at `-inf`, makes
-    /// the solve return [`Error::InvalidOperation`]. A finite bound of
-    /// magnitude `2^52` or more is taken as infinite, as for [`Problem::add_var`].
-    /// With `i32` bounds this is the same variable as
-    /// [`Problem::add_integer_var`] gives.
+    /// `max` are inclusive bounds. Use [`f64::NEG_INFINITY`] or
+    /// [`f64::INFINITY`] for an unbounded side; then an objective that
+    /// improves along the variable without limit gives [`Error::Unbounded`].
+    /// A NaN bound, a `min` of [`f64::INFINITY`], or a `max` of
+    /// [`f64::NEG_INFINITY`] makes the solve return
+    /// [`Error::InvalidOperation`].
     ///
-    /// `obj_coeff` is the variable's objective coefficient. If it is NaN or
-    /// infinite, the solve returns [`Error::InvalidOperation`].
+    /// A fractional bound is tightened inward to the nearest whole number
+    /// inside it: `(-32.3, 50.5)` gives `-32 <= x <= 50`. A bound within
+    /// `1e-6` of a whole number (the default [`SolveOptions::int_tol`]), or
+    /// within `1e-14` of its own size for a large bound, is taken as that
+    /// number. So a computed bound such as `(0.1 + 0.2) * 10.0`
+    /// (`3.0000000000000004`) gives `3`, not `4`. A range with no whole number
+    /// in it, such as `(0.4, 0.6)`, makes the problem infeasible.
+    ///
+    /// After that tightening, the bounds are treated as for
+    /// [`Problem::add_var`]: when `min < max`, a `min <= -2^52` or a
+    /// `max >= 2^52` (2^52 is about 4.5e15) is treated as infinite on its
+    /// side. [`i32::MIN`] and [`i32::MAX`] are finite bounds like any other.
     ///
     /// # Examples
     ///
     /// ```
     /// # use microlp::*;
     /// let mut problem = Problem::new(OptimizationDirection::Maximize);
-    /// let n = problem.add_integer_var_f64(1.0, (0.0, f64::INFINITY));
+    /// let n = problem.add_integer_var(1.0, (0.0, f64::INFINITY));
     /// let y = problem.add_var(0.0, (0.0, 1.0));
     /// problem.add_constraint(&[(n, 2.0), (y, -1.0)], ComparisonOp::Ge, 0.5);
     /// assert!(matches!(problem.solve(), Err(Error::Unbounded)));
     /// ```
-    pub fn add_integer_var_f64(&mut self, obj_coeff: f64, (min, max): (f64, f64)) -> Variable {
-        self.internal_add_var(obj_coeff, (min, max), VarDomain::Integer)
+    pub fn add_integer_var(&mut self, obj_coeff: f64, (min, max): (f64, f64)) -> Variable {
+        let bounds = (
+            integer_bound(min, Side::Lower),
+            integer_bound(max, Side::Upper),
+        );
+        self.internal_add_var(obj_coeff, bounds, VarDomain::Integer)
     }
 
     /// Returns whether the problem contains any integer or boolean variables.
@@ -253,6 +255,37 @@ impl Problem {
             .unwrap_or_else(|message| panic!("{message}"));
         self.constraints.push((coeffs, cmp_op, rhs));
         Constraint(row)
+    }
+}
+
+/// Which side of an integer variable's range a bound is on.
+#[derive(Clone, Copy)]
+enum Side {
+    Lower,
+    Upper,
+}
+
+/// An integer variable's bound tightened inward to a whole number, as
+/// [`Problem::add_integer_var`] documents. A bound within rounding noise of a
+/// whole number is taken as that number, so a computed bound does not lose
+/// the integer it was meant to be. The slack is the default `int_tol`
+/// (`1e-6`), the one presolve rounds integer bounds with, widened to the
+/// crate's round-off floor (`ROUNDOFF_FLOOR`, `1e-14` of the bound's size)
+/// for a large bound, as every bound check is (`row_tolerance`). So a whole
+/// number it admits beyond the given bound is one a solve already counts as
+/// meeting that bound. Infinite and NaN bounds pass through unchanged for
+/// [`Problem::validate`] and `entry_bounds` to judge.
+fn integer_bound(bound: f64, side: Side) -> f64 {
+    if !bound.is_finite() {
+        return bound;
+    }
+    let nearest = bound.round();
+    if (bound - nearest).abs() <= crate::solver::row_tolerance(1e-6, bound.abs()) {
+        return nearest;
+    }
+    match side {
+        Side::Lower => bound.ceil(),
+        Side::Upper => bound.floor(),
     }
 }
 
@@ -492,16 +525,6 @@ impl Problem {
                 return Err(Error::InvalidOperation(format!(
                     "invalid upper bound {max} of variable {var}: expected a finite value or inf"
                 )));
-            }
-            if self.var_domains[var] == VarDomain::Integer {
-                for (side, bound) in [("lower", min), ("upper", max)] {
-                    if bound.is_finite() && bound.fract() != 0.0 {
-                        return Err(Error::InvalidOperation(format!(
-                            "invalid {side} bound {bound} of integer variable {var}: expected a \
-                             whole number or an infinite bound"
-                        )));
-                    }
-                }
             }
         }
         for (row, (coeffs, cmp_op, rhs)) in self.constraints.iter().enumerate() {

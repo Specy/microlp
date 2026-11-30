@@ -242,7 +242,7 @@ pub(crate) mod regression_tests {
             let y = problem.add_var(1.0, (0.0, 10.0));
             let z = problem.add_var(-2.0, (f64::NEG_INFINITY, f64::INFINITY));
             if milp {
-                let n = problem.add_integer_var(0.0, (0, 1));
+                let n = problem.add_integer_var(0.0, (0.0, 1.0));
                 problem.add_constraint([(n, 1.0)], ComparisonOp::Le, 1.0);
             }
             problem.add_constraint([(x, 1.0), (y, 2.0), (z, -1.0)], ComparisonOp::Le, 7.0);
@@ -328,7 +328,7 @@ pub(crate) mod regression_tests {
                     let x = problem.add_var(sign, (lo, hi));
                     let y = problem.add_var(1.0, (0.0, 10.0));
                     if milp {
-                        let n = problem.add_integer_var(0.0, (0, 1));
+                        let n = problem.add_integer_var(0.0, (0.0, 1.0));
                         problem.add_constraint([(n, 1.0)], ComparisonOp::Le, 1.0);
                     }
                     problem.add_constraint([(x, sign), (y, 1.0)], ComparisonOp::Ge, 1.0);
@@ -381,7 +381,7 @@ pub(crate) mod regression_tests {
     fn huge_bounds_stay_infinite_across_a_basis_reload() {
         for presolve in [true, false] {
             let mut problem = Problem::new(OptimizationDirection::Minimize);
-            let n = problem.add_integer_var(1.0, (0, 10));
+            let n = problem.add_integer_var(1.0, (0.0, 10.0));
             let x = problem.add_var(0.0, (-f64::MAX, f64::MAX));
             let z = problem.add_var(0.0, (-f64::MAX, f64::MAX));
             problem.add_constraint([(n, 1.0)], ComparisonOp::Ge, 1.5);
@@ -418,7 +418,7 @@ pub(crate) mod regression_tests {
                 let mut problem = Problem::new(OptimizationDirection::Maximize);
                 let x = problem.add_var(1.0, (0.0, 5e15));
                 if milp {
-                    let n = problem.add_integer_var(0.0, (0, 1));
+                    let n = problem.add_integer_var(0.0, (0.0, 1.0));
                     problem.add_constraint([(n, 1.0)], ComparisonOp::Le, 1.0);
                 }
                 problem.add_constraint([(x, 1.0)], ComparisonOp::Le, 1e16);
@@ -458,7 +458,7 @@ pub(crate) mod regression_tests {
             for max in [(1i64 << k), (1i64 << k) + 1, (1i64 << k) + 2] {
                 let max = max as i32;
                 let mut problem = Problem::new(OptimizationDirection::Maximize);
-                let x = problem.add_integer_var(1.0, (0, max));
+                let x = problem.add_integer_var(1.0, (0.0, max as f64));
                 let y = problem.add_var(0.0, (0.0, 1.0));
                 problem.add_constraint([(x, 3.0), (y, 2.0)], ComparisonOp::Eq, 5.0);
 
@@ -508,7 +508,7 @@ pub(crate) mod regression_tests {
         let x1 = problem.add_var(-1.0, (-1.0, 0.0));
         let x2 = problem.add_var(0.0, (0.0, 1.0));
         if integer_var {
-            problem.add_integer_var(0.0, (0, 0));
+            problem.add_integer_var(0.0, (0.0, 0.0));
         }
         if first_eq {
             problem.add_constraint([(x2, 8.510167104926385)], ComparisonOp::Eq, 0.0);
@@ -712,7 +712,7 @@ pub(crate) mod regression_tests {
             let x0 = problem.add_var(0.2, (0.3, 5.3));
             let x1 = problem.add_var(1.3, (-2.0, 0.0));
             if milp {
-                problem.add_integer_var(0.0, (0, 1));
+                problem.add_integer_var(0.0, (0.0, 1.0));
             }
             problem.add_constraint([(x0, 0.7), (x1, 0.3)], ComparisonOp::Le, 0.21);
             let solution = problem.solve().unwrap().into_solution().unwrap();
@@ -772,7 +772,7 @@ pub(crate) mod regression_tests {
                     let mut problem = Problem::new(OptimizationDirection::Minimize);
                     let x = problem.add_var(-1.0, (0.0, 1.0));
                     if milp {
-                        let z = problem.add_integer_var(1.0, (0, 3));
+                        let z = problem.add_integer_var(1.0, (0.0, 3.0));
                         problem.add_constraint([(z, 1.0)], ComparisonOp::Ge, 1.0);
                     }
                     problem.add_constraint([(x, coeff)], ComparisonOp::Eq, rhs);
@@ -851,7 +851,7 @@ pub(crate) mod regression_tests {
     fn fix_var_on_an_integer_var_respects_its_domain() {
         for presolve in [true, false] {
             let mut problem = Problem::new(OptimizationDirection::Maximize);
-            let x = problem.add_integer_var(1.0, (0, 10));
+            let x = problem.add_integer_var(1.0, (0.0, 10.0));
             let y = problem.add_var(1.0, (0.0, 1.0));
             problem.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Le, 5.5);
             let options = crate::SolveOptions {
@@ -885,7 +885,7 @@ pub(crate) mod regression_tests {
     fn fix_var_decides_integrality_with_int_tol() {
         for (int_tol, accepted) in [(1e-4, true), (1e-6, false)] {
             let mut problem = Problem::new(OptimizationDirection::Maximize);
-            let x = problem.add_integer_var(1.0, (0, 10));
+            let x = problem.add_integer_var(1.0, (0.0, 10.0));
             let y = problem.add_var(1.0, (0.0, 1.0));
             problem.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Le, 5.5);
             let options = crate::SolveOptions {
@@ -1313,17 +1313,17 @@ pub(crate) mod regression_tests {
     #[test]
     fn a_facility_milp_whose_node_proof_meets_a_multipliers_noise_solves() {
         let mut problem = Problem::new(OptimizationDirection::Minimize);
-        let x0 = problem.add_integer_var(28.0, (0, 1));
-        let x1 = problem.add_integer_var(5.0, (0, 1));
-        let x2 = problem.add_integer_var(37.0, (0, 1));
+        let x0 = problem.add_integer_var(28.0, (0.0, 1.0));
+        let x1 = problem.add_integer_var(5.0, (0.0, 1.0));
+        let x2 = problem.add_integer_var(37.0, (0.0, 1.0));
         let x3 = problem.add_var(7.0, (0.0, 40.0));
         let x4 = problem.add_var(6.0, (0.0, 40.0));
         let x5 = problem.add_var(5.0, (0.0, 40.0));
-        let x6 = problem.add_integer_var(8.0, (0, 40));
+        let x6 = problem.add_integer_var(8.0, (0.0, 40.0));
         let x7 = problem.add_var(9.0, (0.0, f64::INFINITY));
         let x8 = problem.add_var(8.0, (0.0, 40.0));
         let x9 = problem.add_var(4.0, (0.0, f64::INFINITY));
-        let x10 = problem.add_integer_var(6.0, (12, 12));
+        let x10 = problem.add_integer_var(6.0, (12.0, 12.0));
         let x11 = problem.add_var(8.0, (0.0, f64::INFINITY));
         problem.add_constraint([(x3, 1.0), (x6, 1.0), (x9, 1.0)], ComparisonOp::Eq, 25.0);
         problem.add_constraint([(x4, 1.0), (x7, 1.0), (x10, 1.0)], ComparisonOp::Eq, 15.0);
@@ -1609,9 +1609,9 @@ pub(crate) mod regression_tests {
     fn a_rewrite_whose_bound_overflows_keeps_the_row_as_written() {
         let mut problem = Problem::new(OptimizationDirection::Minimize);
         let y = problem.add_binary_var(-1.0);
-        let z1 = problem.add_integer_var(0.0, (0, 5));
-        let z2 = problem.add_integer_var(0.0, (0, 5));
-        let z3 = problem.add_integer_var(0.0, (i32::MIN, 0));
+        let z1 = problem.add_integer_var(0.0, (0.0, 5.0));
+        let z2 = problem.add_integer_var(0.0, (0.0, 5.0));
+        let z3 = problem.add_integer_var(0.0, (i32::MIN as f64, 0.0));
         let a = 1.3e308 / 2147483648.0;
         problem.add_constraint([(y, 5e307), (z3, a)], ComparisonOp::Le, 1e307);
         problem.add_constraint([(z2, 1.0), (z1, -1.0)], ComparisonOp::Ge, -1.0);
@@ -1659,8 +1659,8 @@ pub(crate) mod regression_tests {
     #[test]
     fn a_node_whose_objective_overflows_is_an_internal_error() {
         let mut terms = Problem::new(OptimizationDirection::Maximize);
-        let x = terms.add_integer_var(1e300, (i32::MIN, i32::MAX));
-        let y = terms.add_integer_var(1e300, (i32::MIN, i32::MAX));
+        let x = terms.add_integer_var(1e300, (i32::MIN as f64, i32::MAX as f64));
+        let y = terms.add_integer_var(1e300, (i32::MIN as f64, i32::MAX as f64));
         terms.add_constraint([(x, 2.0), (y, 2.0)], ComparisonOp::Le, 7.0);
         terms.add_constraint([(x, 1.0), (y, -1.0)], ComparisonOp::Le, 0.5);
         let mut sum = Problem::new(OptimizationDirection::Maximize);
@@ -1668,16 +1668,16 @@ pub(crate) mod regression_tests {
         sum.add_constraint([(b[0], 1.0), (b[1], 1.0)], ComparisonOp::Le, 2.0);
         sum.add_constraint([(b[1], 1.0), (b[2], 1.0)], ComparisonOp::Le, 2.0);
         let mut at_the_root = Problem::new(OptimizationDirection::Maximize);
-        let x = at_the_root.add_integer_var(-5e306, (-3, 0));
-        let y = at_the_root.add_integer_var(3.5e307, (-6, -5));
-        let z = at_the_root.add_integer_var(1e307, (-6, 5));
+        let x = at_the_root.add_integer_var(-5e306, (-3.0, 0.0));
+        let y = at_the_root.add_integer_var(3.5e307, (-6.0, -5.0));
+        let z = at_the_root.add_integer_var(1e307, (-6.0, 5.0));
         at_the_root.add_constraint([(x, -2.0), (y, 3.0), (z, 2.0)], ComparisonOp::Ge, -13.5);
         at_the_root.add_constraint([(x, -3.0), (z, 2.0)], ComparisonOp::Ge, 5.5);
         at_the_root.add_constraint([(x, 1.0), (y, -3.0), (z, -1.0)], ComparisonOp::Ge, 13.0);
         let mut below_the_root = Problem::new(OptimizationDirection::Maximize);
-        let x = below_the_root.add_integer_var(5.5e307, (-1, 2));
-        let y = below_the_root.add_integer_var(-6.5e307, (-2, 3));
-        let z = below_the_root.add_integer_var(2.5e307, (-5, -2));
+        let x = below_the_root.add_integer_var(5.5e307, (-1.0, 2.0));
+        let y = below_the_root.add_integer_var(-6.5e307, (-2.0, 3.0));
+        let z = below_the_root.add_integer_var(2.5e307, (-5.0, -2.0));
         below_the_root.add_constraint([(x, -3.0), (y, 3.0), (z, -1.0)], ComparisonOp::Ge, 2.0);
         below_the_root.add_constraint([(x, 1.0), (y, -3.0), (z, 3.0)], ComparisonOp::Le, -6.5);
         below_the_root.add_constraint([(y, -2.0), (z, 2.0)], ComparisonOp::Le, -1.5);
