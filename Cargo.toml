@@ -41,13 +41,12 @@ flate2 = "1.1.9"
 bit-set = { version = "0.11.1", default-features = false }
 hegel = { package = "hegeltest", version = "0.39.2" }
 
-# The benchmark harness lives in its own workspace member so that its solver
-# dependencies (SCIP, Clarabel, and friends) never enter the library's
-# dependency graph, its dev-dependencies, or plain `cargo test` builds. HiGHS is
-# additionally exposed as the optional, non-default `highs` feature above so the
-# suite can cross-check against it on demand; it is never built unless enabled.
-[workspace]
-members = ["benchmark"]
+# The benchmark harness (`benchmark/`) and WASM example (`wasm-example/`) are
+# standalone crates with their own `[workspace]` tables so their heavy rival
+# solver and toolchain dependencies (SCIP, Clarabel, wasm-bindgen) never enter
+# the library's dependency graph or root Cargo.lock. HiGHS is additionally
+# exposed as the optional, non-default `highs` feature above so the suite can
+# cross-check against it on demand; it is never built unless enabled.
 
 [profile.test]
 opt-level = 3

@@ -31,7 +31,7 @@ jobs:
       - name: Cache Rust
         uses: actions/cache@v4
         with:
-          key: ${{ runner.os }}-nightly-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'benchmark/Cargo.toml') }}
+          key: ${{ runner.os }}-nightly-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           path: |
             ~/.cargo/bin/
             ~/.cargo/registry/index/
@@ -66,7 +66,7 @@ jobs:
       - name: Cache Rust
         uses: actions/cache@v4
         with:
-          key: ${{ runner.os }}-stable-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'benchmark/Cargo.toml') }}
+          key: ${{ runner.os }}-stable-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           path: |
             ~/.cargo/bin/
             ~/.cargo/registry/index/
@@ -208,8 +208,6 @@ jobs:
       - name: Verify tag matches crate version
         run: |
           tagged="${GITHUB_REF_NAME#v}"
-          # Select by name: this is a workspace, and `--no-deps` also lists the
-          # benchmark crate, in no guaranteed order.
           manifest="$(cargo metadata --format-version 1 --no-deps \
             | jq -r '.packages[] | select(.name == "microlp") | .version')"
           if [[ "$tagged" != "$manifest" ]]; then
