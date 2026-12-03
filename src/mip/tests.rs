@@ -816,7 +816,7 @@ fn a_candidate_whose_objective_overflows_is_an_internal_error() {
         assert_eq!(state.solver.initial_solve().unwrap(), StopReason::Finished);
         assert!(
             matches!(try_adopt_incumbent(&mut state), Err(Error::InternalError(m))
-                if m.contains("the objective of an integral solution cannot be evaluated in \
+                if m.contains("the objective of a candidate solution cannot be evaluated in \
                     f64: its terms (costs times values) or their sum overflow")),
             "presolve {presolve}"
         );

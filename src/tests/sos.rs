@@ -309,6 +309,25 @@ mod tests_sos {
             assert_sos2_holds(&sol, &lam);
             // λ_1 ≈ 1, λ_2 = (x − t_1) / (t_2 − t_1): objective 1 + 4 λ_2.
             let lam2 = (x - t[1]) / (t[2] - t[1]);
+            // `lam[2]` lies at or below `feasibility = 1e-7` (the solver may
+            // even sit at `lam[1] = 1` with `lam[2] = lam2 / 2` using the
+            // equality row's slack), but must not be snapped to zero because
+            // the abscissa row depends on it.
+            assert!(
+                sol.var_value(lam[2]) >= 0.4 * lam2,
+                "x = {x}: lam[2] = {} was snapped (expected >= {})",
+                sol.var_value(lam[2]),
+                0.4 * lam2
+            );
+            let abscissa: f64 = lam
+                .iter()
+                .zip(t)
+                .map(|(&l, ti)| ti * sol.var_value(l))
+                .sum();
+            assert!(
+                (abscissa - x).abs() <= 1e-7,
+                "x = {x}: abscissa row = {abscissa}"
+            );
             assert!(
                 close(sol.objective(), 1.0 + 4.0 * lam2),
                 "{}",
@@ -361,14 +380,37 @@ mod tests_sos {
     fn trivial_sets_are_ignored_and_keep_the_lp_path() {
         let mut p = Problem::new(OptimizationDirection::Maximize);
         let x = p.add_var(1.0, (0.0, 1.0));
-        let y = p.add_var(1.0, (0.0, 1.0));
-        p.add_sos1_constraint([(x, 1.0)]);
-        p.add_sos2_constraint([(x, 1.0), (y, 2.0)]);
+        let y = p.add_var(1.0, (0.0, f64::INFINITY));
+        let row = p.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Le, 2.0);
+        // Ignored before solve-time checks (even with NaN weight, repeated
+        // SOS2 weight, or an unbounded member).
+        p.add_sos1_constraint([(x, f64::NAN)]);
+        p.add_sos2_constraint([(x, 1.0), (y, 1.0)]);
         p.add_sos1_constraint(LinearExpr::empty());
         assert!(!p.needs_branching());
         let sol = solution(p.solve().unwrap());
         assert_eq!(sol.objective(), 2.0);
         assert_eq!(sol.stats().nodes_solved, 0);
+        assert!(sol.dual(row).is_some());
+    }
+
+    #[test]
+    #[should_panic(expected = "appears more than once")]
+    fn trivial_sos2_with_repeated_member_still_panics() {
+        let mut p = Problem::new(OptimizationDirection::Minimize);
+        let x = p.add_var(1.0, (0.0, 1.0));
+        p.add_sos2_constraint([(x, 1.0), (x, 2.0)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "out of range")]
+    fn trivial_sos1_with_foreign_variable_still_panics() {
+        let mut other = Problem::new(OptimizationDirection::Minimize);
+        let _ = other.add_var(1.0, (0.0, 1.0));
+        let foreign = other.add_var(1.0, (0.0, 1.0));
+        let mut p = Problem::new(OptimizationDirection::Minimize);
+        let _ = p.add_var(1.0, (0.0, 1.0));
+        p.add_sos1_constraint([(foreign, 1.0)]);
     }
 
     // ------------------------------------------------------- panics
@@ -526,6 +568,7 @@ mod tests_sos {
             assert!(steps < 100, "resume did not converge");
             outcome = outcome.resume().unwrap();
         }
+        assert!(steps >= 1, "expected at least one resume step");
         let sol = solution(outcome);
         assert_sos2_holds(&sol, &lam);
         assert!(close(sol.objective(), 2.0));

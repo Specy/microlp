@@ -217,15 +217,13 @@ pub(crate) fn incumbent_feasible(
     int_tol: f64,
 ) -> bool {
     let feasibility = tolerances.feasibility;
-    let bounds = |v: usize| {
+    candidate_variables_feasible(values, &base.var_domains, feasibility, int_tol, |v| {
         fixed
             .get(&v)
             .map_or((base.var_mins[v], base.var_maxs[v]), |&value| {
                 (value, value)
             })
-    };
-    candidate_variables_feasible(values, &base.var_domains, feasibility, int_tol, bounds)
-        && sos::values_satisfy(&base.sos, values, feasibility, bounds)
+    }) && sos::values_satisfy(&base.sos, values, feasibility)
         && base.constraints.iter().all(|(coeffs, op, rhs)| {
             crate::solver::row_violation(coeffs, *op, *rhs, |v| values[v], tolerances.feasibility)
                 .is_none()

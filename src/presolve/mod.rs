@@ -189,6 +189,10 @@ pub(crate) fn presolve_with_locks(
 ) -> Result<Presolved, Error> {
     let started = web_time::Instant::now();
     let num_vars = obj_coeffs.len();
+    debug_assert!(
+        locked.iter().all(|&v| v < num_vars),
+        "locked variable index out of range"
+    );
     let mut lo = var_mins.to_vec();
     let mut hi = var_maxs.to_vec();
 

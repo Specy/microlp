@@ -24,7 +24,8 @@
 //!
 //! Let the counted nonzero members sit at positions `a..=b` (`a < b`, since a
 //! satisfied set never reaches the split). The weighted mean of their weights
-//! picks a split position `r`:
+//! picks a split position `r` (or the span midpoint `a + (b - a) / 2` for an
+//! SOS1 whose weights across `a..=b` are all equal):
 //!
 //! * SOS1: `a <= r < b`; the left child zeroes positions `> r`, the right
 //!   child zeroes positions `<= r`.
@@ -36,7 +37,7 @@
 //!
 //! Of the violated sets, the search splits the one with the most mass outside
 //! the heaviest group of members the set allows nonzero together (one member
-//! for SOS1, two adjacent ones for SOS2; [`SosSet::violation`]), the first in
+//! for SOS1, two adjacent ones for SOS2; [`SosSet::violation_of_nz`]), the first in
 //! declaration order on a tie. Splitting the first violated set instead makes
 //! the tree grow quickly with the number of sets: on six interconnector loss
 //! curves of 60 to 120 breakpoints (`crate::tests::sos_losses`, seeds 0 to
@@ -130,63 +131,102 @@ impl SosSet {
             .collect()
     }
 
-    /// The mass (`Σ |x|` over the counted nonzero members) outside the
-    /// heaviest group of members the set allows nonzero together: one member
-    /// for SOS1, two adjacent ones for SOS2. Zero when the set holds.
-    pub(crate) fn violation(&self, point: &Point) -> f64 {
-        let mass: Vec<f64> = self
-            .members
-            .iter()
-            .map(|&v| point.nonzero(v).unwrap_or(0.0))
-            .collect();
-        let total: f64 = mass.iter().sum();
-        let kept = match self.kind {
-            SosKind::Sos1 => mass.iter().copied().fold(0.0, f64::max),
-            SosKind::Sos2 => mass
-                .windows(2)
-                .map(|pair| pair[0] + pair[1])
-                .fold(0.0, f64::max),
-        };
-        total - kept
-    }
-
-    /// Whether the set holds at `point`.
-    pub(crate) fn is_satisfied(&self, point: &Point) -> bool {
-        let nz = self.nonzero_positions(point);
+    fn is_violated_nz(&self, nz: &[(usize, f64)]) -> bool {
         match self.kind {
-            SosKind::Sos1 => nz.len() <= 1,
+            SosKind::Sos1 => nz.len() >= 2,
             SosKind::Sos2 => match (nz.first(), nz.last()) {
-                (Some(&(a, _)), Some(&(b, _))) => b - a <= 1,
-                _ => true,
+                (Some(&(a, _)), Some(&(b, _))) => b - a >= 2,
+                _ => false,
             },
         }
     }
 
+    /// Mass outside the heaviest allowed group, computed directly from the
+    /// counted nonzero positions `nz` by summing the remaining entries so a
+    /// large member cannot cancel out a small violating one.
+    fn violation_of_nz(&self, nz: &[(usize, f64)]) -> f64 {
+        if !self.is_violated_nz(nz) {
+            return 0.0;
+        }
+        let mut best_range = 0..=0;
+        let mut best_kept = -1.0_f64;
+        for k in 0..nz.len() {
+            let (end, kept) = match self.kind {
+                SosKind::Sos1 => (k, nz[k].1),
+                SosKind::Sos2 => {
+                    if k + 1 < nz.len() && nz[k + 1].0 == nz[k].0 + 1 {
+                        (k + 1, nz[k].1 + nz[k + 1].1)
+                    } else {
+                        (k, nz[k].1)
+                    }
+                }
+            };
+            if kept > best_kept {
+                best_kept = kept;
+                best_range = k..=end;
+            }
+        }
+        nz.iter()
+            .enumerate()
+            .filter(|(i, _)| !best_range.contains(i))
+            .map(|(_, &(_, m))| m)
+            .sum()
+    }
+
+    /// The mass (`Σ |x|` over the counted nonzero members) outside the
+    /// heaviest group of members the set allows nonzero together: one member
+    /// for SOS1, two adjacent ones for SOS2. Zero when the set holds.
+    #[cfg(test)]
+    pub(crate) fn violation(&self, point: &Point) -> f64 {
+        self.violation_of_nz(&self.nonzero_positions(point))
+    }
+
+    /// Whether the set holds at `point`.
+    pub(crate) fn is_satisfied(&self, point: &Point) -> bool {
+        let mut first: Option<usize> = None;
+        for (pos, &v) in self.members.iter().enumerate() {
+            if point.nonzero(v).is_some() {
+                match first {
+                    None => first = Some(pos),
+                    Some(a) => match self.kind {
+                        SosKind::Sos1 => return false,
+                        SosKind::Sos2 if pos - a >= 2 => return false,
+                        SosKind::Sos2 => {}
+                    },
+                }
+            }
+        }
+        true
+    }
+
     /// The branching split of a set violated at `point`, or `None` when it
     /// holds there.
+    #[cfg(test)]
     pub(crate) fn split(&self, point: &Point) -> Option<Split> {
         let nz = self.nonzero_positions(point);
-        let (a, b) = match (nz.first(), nz.last()) {
-            (Some(&(a, _)), Some(&(b, _))) => (a, b),
-            _ => return None,
-        };
-        let violated = match self.kind {
-            SosKind::Sos1 => nz.len() >= 2,
-            SosKind::Sos2 => b - a >= 2,
-        };
-        if !violated {
-            return None;
-        }
+        self.is_violated_nz(&nz).then(|| self.split_nz(&nz, point))
+    }
+
+    /// Split a set already known to be violated at `nz`.
+    fn split_nz(&self, nz: &[(usize, f64)], point: &Point) -> Split {
+        let a = nz[0].0;
+        let b = nz[nz.len() - 1].0;
 
         // Weighted mean of the nonzero members' weights, then the last
         // position (zero members between `a` and `b` included) whose weight
-        // does not exceed it.
-        let mass: f64 = nz.iter().map(|&(_, m)| m).sum();
-        let mean = nz.iter().map(|&(p, m)| self.weights[p] * m).sum::<f64>() / mass;
-        let r = (a..=b)
-            .rev()
-            .find(|&p| self.weights[p] <= mean)
-            .unwrap_or(a);
+        // does not exceed it. For an SOS1 whose weights across `a..=b` are
+        // all equal, bisect the span instead of peeling off one member at a
+        // time.
+        let r = if self.kind == SosKind::Sos1 && self.weights[a] == self.weights[b] {
+            a + (b - a) / 2
+        } else {
+            let mass: f64 = nz.iter().map(|&(_, m)| m).sum();
+            let mean = nz.iter().map(|&(p, m)| self.weights[p] * m).sum::<f64>() / mass;
+            (a..=b)
+                .rev()
+                .find(|&p| self.weights[p] <= mean)
+                .unwrap_or(a)
+        };
         let r = match self.kind {
             SosKind::Sos1 => r.clamp(a, b - 1),
             SosKind::Sos2 => r.clamp(a + 1, b - 1),
@@ -214,12 +254,12 @@ impl SosSet {
             })
             .map(|&(_, m)| m)
             .sum();
-        Some(Split {
+        Split {
             left_zero,
             right_zero,
             left_mass,
             right_mass,
-        })
+        }
     }
 }
 
@@ -228,42 +268,43 @@ pub(crate) fn all_satisfied(sets: &[SosSet], point: &Point) -> bool {
     sets.iter().all(|s| s.is_satisfied(point))
 }
 
-/// The split of the set most violated at `point` ([`SosSet::violation`]),
+/// The split of the set most violated at `point` (`SosSet::violation_of_nz`),
 /// the first in declaration order on a tie, or `None` when every set holds.
 pub(crate) fn most_violated(sets: &[SosSet], point: &Point) -> Option<Split> {
-    let mut best: Option<(f64, Split)> = None;
+    let mut best_violation = -1.0_f64;
+    let mut best: Option<(&SosSet, Vec<(usize, f64)>)> = None;
     for set in sets {
-        if let Some(split) = set.split(point) {
-            let violation = set.violation(point);
-            if best.as_ref().is_none_or(|&(b, _)| violation > b) {
-                best = Some((violation, split));
-            }
+        let nz = set.nonzero_positions(point);
+        if !set.is_violated_nz(&nz) {
+            continue;
+        }
+        let violation = set.violation_of_nz(&nz);
+        if best.is_none() || violation > best_violation {
+            best_violation = violation;
+            best = Some((set, nz));
         }
     }
-    best.map(|(_, split)| split)
+    best.map(|(set, nz)| set.split_nz(&nz, point))
 }
 
 /// Whether `sets` hold at `values` (user units), a member counting as zero
-/// within `zero_tol` or where `bounds` are `[0, 0]`: the check of an
-/// incumbent that survives an edit (`super::incumbent_feasible`).
-pub(crate) fn values_satisfy(
-    sets: &[SosSet],
-    values: &[f64],
-    zero_tol: f64,
-    bounds: impl Fn(usize) -> (f64, f64),
-) -> bool {
+/// within `zero_tol` (the bound contract at `[0, 0]`): the guard's check of
+/// a reported point (`super::search::try_adopt_incumbent`,
+/// `super::incumbent_feasible`), reading the values directly without
+/// consulting node bounds.
+pub(crate) fn values_satisfy(sets: &[SosSet], values: &[f64], zero_tol: f64) -> bool {
     all_satisfied(
         sets,
         &Point {
             value: &|v| values[v],
-            fixed_to_zero: &|v| bounds(v) == (0.0, 0.0),
+            fixed_to_zero: &|_| false,
             zero_tol: Some(zero_tol),
         },
     )
 }
 
 /// The solver's current point, a member counting as zero within `zero_tol`
-/// (strictly, for `None`), and its split of the first violated set.
+/// (strictly, for `None`), and its split of the most violated set.
 pub(crate) fn solver_split(
     sets: &[SosSet],
     solver: &Solver,
@@ -450,7 +491,8 @@ mod tests {
                     .left_zero
                     .iter()
                     .all(|v| !split.right_zero.contains(v)));
-                // Sorted ascending: deterministic bound-change order.
+                // Weight order is preserved within each side (ascending var
+                // indices here because `set` numbers members in weight order).
                 assert!(split.left_zero.windows(2).all(|w| w[0] < w[1]));
                 assert!(split.right_zero.windows(2).all(|w| w[0] < w[1]));
             }
@@ -479,11 +521,78 @@ mod tests {
     #[test]
     fn violated_set_always_has_a_split_and_every_child_fixes_a_free_member() {
         // Members 10 and 11 already fixed to zero but carrying noise: only 12
-        // and 13 count, so the split must fix one of THEM on each side.
+        // and 13 count, so the split must fix one of THEM on each side and
+        // omit already-fixed members.
         let s = set(SosKind::Sos1, 4);
         let fixed = |v: usize| v == 10 || v == 11;
         let split = split(&s, &[1e-12, -1e-12, 2.0, 3.0], &fixed).unwrap();
-        assert!(split.left_zero.contains(&13));
-        assert!(split.right_zero.contains(&12));
+        assert_eq!(split.left_zero, vec![13]);
+        assert_eq!(split.right_zero, vec![12]);
+    }
+
+    #[test]
+    fn sos2_violation_picks_heaviest_adjacent_pair_over_isolated_members() {
+        let s = set(SosKind::Sos2, 5);
+        // Three consecutive nonzeros [0.2, 0.3, 0.5] plus an isolated 0.4:
+        // best adjacent pair is (1, 2) with mass 0.8, leaving 0.2 + 0.4 = 0.6.
+        let x = [0.2, 0.3, 0.5, 0.0, 0.4];
+        let p = Point {
+            value: &|v| x[v - 10],
+            fixed_to_zero: &none_fixed,
+            zero_tol: None,
+        };
+        assert!((s.violation(&p) - 0.6).abs() < 1e-15);
+
+        // `values_satisfy` checks the reported values directly.
+        let s_direct = SosSet {
+            kind: SosKind::Sos1,
+            members: vec![0, 1],
+            weights: vec![1.0, 2.0],
+        };
+        assert!(values_satisfy(&[s_direct.clone()], &[1.0, 5e-8], 1e-7));
+        assert!(!values_satisfy(&[s_direct], &[1.0, 2e-7], 1e-7));
+    }
+
+    #[test]
+    fn violation_does_not_cancel_small_members_beside_large_ones() {
+        let s1 = set(SosKind::Sos1, 3);
+        let x1 = [1e15, 0.0, 1e-6];
+        let p1 = Point {
+            value: &|v| x1[v - 10],
+            fixed_to_zero: &none_fixed,
+            zero_tol: None,
+        };
+        assert_eq!(s1.violation(&p1), 1e-6);
+
+        let s2 = set(SosKind::Sos2, 4);
+        let x2 = [1e15, 0.0, 1e-6, 0.0];
+        let p2 = Point {
+            value: &|v| x2[v - 10],
+            fixed_to_zero: &none_fixed,
+            zero_tol: None,
+        };
+        assert_eq!(s2.violation(&p2), 1e-6);
+
+        // Even when the heaviest adjacent pair overflows f64, summing the
+        // remaining members directly stays finite rather than `inf - inf`.
+        let x3 = [1e308, 1e308, 0.0, 1.0];
+        let p3 = Point {
+            value: &|v| x3[v - 10],
+            fixed_to_zero: &none_fixed,
+            zero_tol: None,
+        };
+        assert_eq!(s2.violation(&p3), 1.0);
+    }
+
+    #[test]
+    fn equal_weight_sos1_bisects_the_nonzero_span() {
+        let s = SosSet {
+            kind: SosKind::Sos1,
+            members: (10..16).collect(),
+            weights: vec![1.0; 6],
+        };
+        let split = split(&s, &[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], &none_fixed).unwrap();
+        assert_eq!(split.left_zero, vec![13, 14, 15]);
+        assert_eq!(split.right_zero, vec![10, 11, 12]);
     }
 }

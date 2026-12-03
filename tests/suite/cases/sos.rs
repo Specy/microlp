@@ -11,13 +11,23 @@ use super::{Case, Tier};
 use crate::rng::Rng;
 use microlp::ComparisonOp::{Eq, Le};
 use microlp::OptimizationDirection::{Maximize, Minimize};
-use microlp::{Error, OptimizationDirection, Problem, Solution, SolveOutcome, Variable};
+use microlp::{
+    Error, OptimizationDirection, Problem, Solution, SolutionStatus, SolveOutcome, Variable,
+};
 use std::time::Duration;
 
 const OBJ_TOL: f64 = 1e-6;
 
-fn require_solution(outcome: SolveOutcome, context: &str) -> Result<Solution, String> {
-    crate::verify::require_solution(outcome, context)
+fn require_optimal(outcome: SolveOutcome, context: &str) -> Result<Solution, String> {
+    let sol = crate::verify::require_solution(outcome, context)?;
+    if sol.status() != SolutionStatus::Optimal {
+        return Err(format!(
+            "{context}: expected Optimal, got {:?} ({:?})",
+            sol.status(),
+            sol.termination_reason()
+        ));
+    }
+    Ok(sol)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -50,7 +60,7 @@ fn solve_restricted(
     }
     p.set_time_limit(budget);
     match p.solve() {
-        Ok(outcome) => Ok(Some(require_solution(outcome, "oracle solve")?.objective())),
+        Ok(outcome) => Ok(Some(require_optimal(outcome, "oracle solve")?.objective())),
         Err(Error::Infeasible) => Ok(None),
         Err(e) => Err(format!("oracle solve failed: {e}")),
     }
@@ -103,7 +113,7 @@ fn oracle(model: &Model, sizes: &[usize], budget: Duration) -> Result<Option<f64
 
 fn check_set(kind: Kind, sol: &Solution, members: &[Variable]) -> Result<(), String> {
     let nonzero: Vec<usize> = (0..members.len())
-        .filter(|&i| sol.var_value(members[i]).abs() > 1e-7)
+        .filter(|&i| !(sol.var_value(members[i]).abs() <= 1e-7))
         .collect();
     let ok = match kind {
         Kind::Sos1 => nonzero.len() <= 1,
@@ -133,9 +143,15 @@ fn run_model(model: Model, budget: Duration) -> Result<(), String> {
         (Err(Error::Infeasible), None) => Ok(()),
         (Err(Error::Infeasible), Some(w)) => Err(format!("Infeasible, oracle found {w}")),
         (Err(e), _) => Err(format!("solve failed: {e}")),
-        (Ok(_), None) => Err("solved a model the oracle finds infeasible".into()),
+        (Ok(SolveOutcome::Interrupted(int)), None) => Err(format!(
+            "oracle found infeasible, solve interrupted ({:?})",
+            int.termination_reason()
+        )),
+        (Ok(SolveOutcome::Solution(_)), None) => {
+            Err("solved a model the oracle finds infeasible".into())
+        }
         (Ok(outcome), Some(w)) => {
-            let sol = require_solution(outcome, "sos solve")?;
+            let sol = require_optimal(outcome, "sos solve")?;
             for set in &sets {
                 check_set(model.kind, &sol, set)?;
             }

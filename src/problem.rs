@@ -113,6 +113,9 @@ impl Problem {
     }
 
     /// Returns whether the problem contains any integer or boolean variables.
+    ///
+    /// A problem with special ordered sets still solves through branch & bound
+    /// (with no dual values) even when this returns `false`.
     pub fn has_integer_vars(&self) -> bool {
         self.var_domains
             .iter()
@@ -175,9 +178,9 @@ impl Problem {
     }
 
     /// Adds the linear constraint `expr cmp_op rhs` to the problem and returns
-    /// its handle. For a problem without integer or boolean variables,
-    /// [`Solution::dual`](crate::Solution::dual) uses it to report the
-    /// constraint's dual value.
+    /// its handle. For a problem without integer or boolean variables or
+    /// special ordered sets, [`Solution::dual`](crate::Solution::dual) uses it
+    /// to report the constraint's dual value.
     ///
     /// `expr` may be a [`LinearExpr`] or any supported collection or iterator
     /// of `(Variable, coefficient)` pairs. Use variables created by this
@@ -249,13 +252,19 @@ impl Problem {
     /// the tolerance of a bound at zero: values are reported as computed, so
     /// a zero member may read `1e-9` rather than `0.0`.
     ///
-    /// A set with fewer than two members constrains nothing and is ignored.
-    /// A problem with a set solves through branch & bound even when it has no
-    /// integer variables (see [`Solution::dual`](crate::Solution::dual) for
-    /// its duals).
+    /// A set with fewer than two members constrains nothing and is ignored
+    /// before solve-time checks (repeated or foreign variables still panic).
+    /// Otherwise, the problem solves through branch & bound even when it has
+    /// no integer variables (see [`Solution::dual`](crate::Solution::dual) for
+    /// its duals). Branching fixes zeroed members to `[0, 0]`, so a model
+    /// feasible only when a member whose bounds exclude zero lies within
+    /// `Tolerances::feasibility` of zero may return [`Error::Infeasible`] or a
+    /// solution depending on the search path (analogous to
+    /// [`SolveOptions::int_tol`](crate::SolveOptions::int_tol)).
     ///
     /// A NaN or infinite weight, or a member with an infinite bound, makes
-    /// the solve return [`Error::InvalidOperation`].
+    /// the solve return [`Error::InvalidOperation`]. A `min <= -2^52` or
+    /// `max >= 2^52` counts as infinite here too (see [`Problem::add_var`]).
     ///
     /// # Panics
     ///
@@ -289,9 +298,11 @@ impl Problem {
     /// bounds on both sides. A member counts as zero as in
     /// [`Problem::add_sos1_constraint`].
     ///
-    /// A set with fewer than three members constrains nothing and is ignored.
-    /// A problem with a set solves through branch & bound even when it has no
-    /// integer variables.
+    /// A set with fewer than three members constrains nothing and is ignored
+    /// before solve-time checks (repeated or foreign variables still panic).
+    /// Otherwise, the problem solves through branch & bound even when it has
+    /// no integer variables (see [`Solution::dual`](crate::Solution::dual) for
+    /// its duals).
     ///
     /// The classic use is a piecewise-linear function `f` of one variable:
     /// with breakpoints `t_i`, convex-combination variables `λ_i ∈ [0, 1]`,
@@ -300,7 +311,9 @@ impl Problem {
     /// need not be convex.
     ///
     /// A NaN or infinite weight, a weight that repeats, or a member with an
-    /// infinite bound, makes the solve return [`Error::InvalidOperation`].
+    /// infinite bound, makes the solve return [`Error::InvalidOperation`]. A
+    /// `min <= -2^52` or `max >= 2^52` counts as infinite here too (see
+    /// [`Problem::add_var`]).
     ///
     /// # Panics
     ///
@@ -465,13 +478,18 @@ impl Problem {
     /// bound must not be [`f64::INFINITY`], and an upper bound must not be
     /// [`f64::NEG_INFINITY`]. A constraint right-hand side may be infinite
     /// only on the side it leaves open (see [`Problem::add_constraint`]).
+    /// Special ordered set weights must be finite (and distinct for SOS2),
+    /// and every member must have finite bounds on both sides (see
+    /// [`Problem::add_sos1_constraint`] and [`Problem::add_sos2_constraint`]).
     ///
     /// Model values are checked before [`SolveOptions::warm_start`] entries.
     /// A hint entry is invalid if it names a variable outside the problem or
     /// gives it a NaN or infinite value. All checks run before solving. An
-    /// invalid-value message gives the value as written and identifies its
-    /// variable by index or its constraint by order added. See
-    /// [`Problem::solve`] for errors reported while solving.
+    /// invalid-value message gives the value (with variable bounds at or
+    /// beyond `±2^52` shown as `±inf`) and identifies its variable by index,
+    /// its constraint by order added, or its special ordered set by index
+    /// among non-trivial sets. See [`Problem::solve`] for errors reported
+    /// while solving.
     pub fn solve_with(&self, options: SolveOptions) -> Result<SolveOutcome, Error> {
         options.validate()?;
         self.validate()?;
@@ -563,12 +581,13 @@ impl Problem {
 
     /// `InvalidOperation` for the first number of the model no solve can
     /// take, variable by variable (its objective coefficient, then its
-    /// bounds), then constraint by constraint ([`check_row`]): every number
+    /// bounds), then constraint by constraint ([`check_row`]), then special
+    /// ordered set by special ordered set ([`Self::check_sos`]): every number
     /// must be finite, but a bound or a right-hand side may be infinite on the
-    /// side it leaves open. A value is reported as the user gave it: a
-    /// `Maximize` cost is stored negated, and the bounds
-    /// [`entry_bounds`](crate::solver::entry_bounds) stores differ from the
-    /// given ones only by making a valid bound infinite on its open side.
+    /// side it leaves open (and SOS members need finite bounds on both sides).
+    /// A value is reported as the user gave it, except that `Maximize` costs
+    /// are negated back and bounds `entry_bounds` converted to `±inf` (at or
+    /// beyond `±2^52`) appear as `±inf` in `check_sos`.
     fn validate(&self) -> Result<(), Error> {
         for var in 0..self.obj_coeffs.len() {
             let given = match self.direction {
@@ -617,6 +636,8 @@ impl Problem {
                      expected a finite value"
                 )));
             }
+        }
+        for &var in &sos.members {
             let (min, max) = (self.var_mins[var], self.var_maxs[var]);
             if !min.is_finite() || !max.is_finite() {
                 return Err(Error::InvalidOperation(format!(
@@ -627,10 +648,10 @@ impl Problem {
         }
         if sos.kind == mip::sos::SosKind::Sos2 {
             if let Some(pair) = sos.weights.windows(2).find(|pair| pair[0] == pair[1]) {
+                let repeated = if pair[0] == 0.0 { 0.0 } else { pair[0] };
                 return Err(Error::InvalidOperation(format!(
-                    "special ordered set {set} repeats the weight {}: SOS2 weights must be \
-                     distinct, since they define adjacency",
-                    pair[0]
+                    "special ordered set {set} repeats the weight {repeated}: SOS2 weights must \
+                     be distinct, since they define adjacency"
                 )));
             }
         }

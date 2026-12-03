@@ -56,6 +56,45 @@ pub(crate) fn with_var_bounds(
     }
 }
 
+/// `changes` with every `(var, lo, hi)` in `updates` applied, replacing any
+/// existing entry for that var or inserting it in var order. Both slices must
+/// be sorted by strictly increasing var index (one entry per var).
+pub(crate) fn with_many_var_bounds(
+    changes: &[(usize, f64, f64)],
+    updates: &[(usize, f64, f64)],
+) -> Vec<(usize, f64, f64)> {
+    debug_assert!(
+        changes.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "bound changes out of var order or with a var twice"
+    );
+    debug_assert!(
+        updates.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "bound updates out of var order or with a var twice"
+    );
+    let mut merged = Vec::with_capacity(changes.len() + updates.len());
+    let (mut i, mut j) = (0, 0);
+    while i < changes.len() && j < updates.len() {
+        match changes[i].0.cmp(&updates[j].0) {
+            Ordering::Less => {
+                merged.push(changes[i]);
+                i += 1;
+            }
+            Ordering::Greater => {
+                merged.push(updates[j]);
+                j += 1;
+            }
+            Ordering::Equal => {
+                merged.push(updates[j]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    merged.extend_from_slice(&changes[i..]);
+    merged.extend_from_slice(&updates[j..]);
+    merged
+}
+
 /// The open nodes of a search: a list in push order, which a dive pops from
 /// the end, and an index of `(lp_bound, position)` kept in step with it, so
 /// that the lowest bound and the first node holding it are read without a
@@ -212,6 +251,24 @@ mod tests {
             vec![(1, 0.0, 1.0), (3, 0.0, 7.0), (5, 6.0, 9.0)]
         );
         assert_eq!(with_var_bounds(&[], 4, 0.0, 1.0), vec![(4, 0.0, 1.0)]);
+    }
+
+    #[test]
+    fn with_many_var_bounds_matches_repeated_with_var_bounds() {
+        let changes = [(1, 0.0, 1.0), (3, 0.0, 7.0), (6, -2.0, 2.0)];
+        let updates = [
+            (0, 0.0, 0.0),
+            (3, 0.0, 0.0),
+            (4, 1.0, 0.0),
+            (6, 0.0, 0.0),
+            (8, 0.0, 0.0),
+        ];
+        let expected = updates.iter().fold(changes.to_vec(), |acc, &(v, lo, hi)| {
+            with_var_bounds(&acc, v, lo, hi)
+        });
+        assert_eq!(with_many_var_bounds(&changes, &updates), expected);
+        assert_eq!(with_many_var_bounds(&[], &updates), updates.to_vec());
+        assert_eq!(with_many_var_bounds(&changes, &[]), changes.to_vec());
     }
 
     fn node(lp_bound: f64, depth: u32) -> Node {

@@ -1,7 +1,7 @@
 //! The search itself: visiting, branching, warm-starting and pruning nodes,
 //! and the loop that drives them until a termination reason is proven.
 
-use super::node::{with_var_bounds, Node};
+use super::node::{with_many_var_bounds, with_var_bounds, Node};
 use super::params;
 use super::sos::{self, Point, Split};
 use super::state::{Incumbent, MipState};
@@ -35,21 +35,21 @@ pub(crate) fn try_adopt_incumbent(state: &mut MipState) -> Result<bool, Error> {
     if !candidate_variables_feasible(&values, domains, tolerances.feasibility, int_tol, |v| {
         root_bounds[v]
     }) {
-        debug!("integral-within-tol solution rejected: a value violates its bounds or domain");
+        debug!("candidate solution rejected: a value violates its bounds or domain");
         return Ok(false);
     }
-    if !sos_hold(state, Some(tolerances.feasibility)) {
-        debug!("integral-within-tol solution rejected: a special ordered set is violated");
+    if !sos::values_satisfy(&state.base.sos, &values, tolerances.feasibility) {
+        debug!("candidate solution rejected: a special ordered set is violated");
         return Ok(false);
     }
     if let Some((row, violation)) = solver.first_violated_row(&values) {
-        debug!("integral-within-tol solution rejected: it violates row {row} by {violation:e}");
+        debug!("candidate solution rejected: it violates row {row} by {violation:e}");
         return Ok(false);
     }
     let objective = solver.objective_of(&values);
     if !objective.is_finite() {
         return Err(Error::InternalError(
-            "the objective of an integral solution cannot be evaluated in f64: its terms \
+            "the objective of a candidate solution cannot be evaluated in f64: its terms \
              (costs times values) or their sum overflow"
                 .to_string(),
         ));
@@ -69,26 +69,21 @@ pub(crate) fn try_adopt_incumbent(state: &mut MipState) -> Result<bool, Error> {
     }
 }
 
-/// Whether every special ordered set holds at the solver's current point, a
-/// member counting as zero within `zero_tol` (strictly, for `None`).
-fn sos_hold(state: &MipState, zero_tol: Option<f64>) -> bool {
-    let solver = &state.solver;
-    sos::all_satisfied(
-        &state.base.sos,
-        &Point {
-            value: &|v| solver.get_value(v),
-            fixed_to_zero: &|v| solver.get_var_bounds(v) == (0.0, 0.0),
-            zero_tol,
-        },
-    )
-}
-
 /// Whether the solver's current point is a candidate: every integer var the
 /// search can branch on within `int_tol` of an integer, and every special
-/// ordered set holding within the bound contract.
+/// ordered set holding within the bound contract (a member fixed to `[0, 0]`
+/// counting as zero).
 fn is_candidate(state: &MipState, domains: &[VarDomain], int_tol: f64) -> bool {
-    branching::is_integral(&state.solver, domains, int_tol)
-        && sos_hold(state, Some(state.options.tolerances.feasibility))
+    let solver = &state.solver;
+    branching::is_integral(solver, domains, int_tol)
+        && sos::all_satisfied(
+            &state.base.sos,
+            &Point {
+                value: &|v| solver.get_value(v),
+                fixed_to_zero: &|v| solver.get_var_bounds(v) == (0.0, 0.0),
+                zero_tol: Some(state.options.tolerances.feasibility),
+            },
+        )
 }
 
 /// What a node branches on.
@@ -100,8 +95,8 @@ enum Branch {
 }
 
 /// What to branch on at the solver's current point: an integer var off its
-/// integer by more than `int_tol` first (pseudocost score), else the first
-/// special ordered set violated with members counting as zero within
+/// integer by more than `int_tol` first (pseudocost score), else the most
+/// violated special ordered set with members counting as zero within
 /// `zero_tol` (strictly, for `None`). Integer branching keeps priority: set
 /// branching records no pseudocost, so an integer var branched first lets the
 /// search learn the costs it needs.
@@ -135,8 +130,9 @@ enum IntegralCandidate {
 /// exact only at an integral binary): the node then branches at
 /// `int_tol = 0` on an integer var off its integer, which the child that
 /// fixes it holds exactly at its value, or else on a set violated by a
-/// member that is not exactly zero, which the child that fixes it holds at
-/// zero. A point that fails with nothing left to branch on is an
+/// member that is not exactly zero, whose child sets its bounds to `[0, 0]`
+/// (exact zero for an integer member, within the bound tolerance for a
+/// continuous one). A point that fails with nothing left to branch on is an
 /// `InternalError`: presolve's reduction did not keep it.
 fn process_integral_candidate(
     state: &mut MipState,
@@ -148,7 +144,7 @@ fn process_integral_candidate(
     match choose_branch(state, domains, 0.0, None) {
         Some(branch) => Ok(IntegralCandidate::Branch(branch)),
         None => Err(Error::InternalError(
-            "an integral solution the search cannot branch on failed feasibility validation"
+            "a candidate solution the search cannot branch on failed feasibility validation"
                 .to_string(),
         )),
     }
@@ -212,28 +208,39 @@ fn branch(state: &mut MipState, parent: &Node, decision: Branch) {
 /// Split a violated special ordered set: each child fixes one side of the
 /// split to zero, carrying the parent's basis, objective bound and lattice
 /// bound. A fixing intersects the member's bounds in force with `[0, 0]`, as
-/// `(max(lo, 0), min(hi, 0))`, so a member whose bounds exclude zero gives its
-/// child crossed bounds, which `apply_node_bounds` prunes without an LP,
-/// instead of widening them. The children carry no branch var: a pseudocost
+/// `(max(lo, 0), min(hi, 0))`; any side where a member's bounds exclude zero
+/// produces crossed bounds and is pruned immediately without pushing a dead
+/// node onto the open list. The children carry no branch var: a pseudocost
 /// is a per-var statistic, and a set fixing moves several vars.
 fn branch_sos(state: &mut MipState, parent: &Node, split: Split) {
     let z = state.solver.cur_obj_val;
     let lattice_bound = state.lattice_bound(z);
     let solver = &state.solver;
-    let fix_to_zero = |members: &[usize]| {
+    let fix_to_zero = |members: &[usize]| -> Option<Vec<(usize, f64, f64)>> {
         debug_assert!(
             !members.is_empty(),
             "a set split fixes a free member on each side"
         );
-        members
-            .iter()
-            .fold(parent.bound_changes.clone(), |changes, &v| {
-                let (lo, hi) = solver.get_var_bounds(v);
-                with_var_bounds(&changes, v, lo.max(0.0), hi.min(0.0))
-            })
+        let mut updates: Vec<(usize, f64, f64)> = Vec::with_capacity(members.len());
+        for &v in members {
+            let (lo, hi) = solver.get_var_bounds(v);
+            let (nlo, nhi) = (lo.max(0.0), hi.min(0.0));
+            if nlo > nhi {
+                return None;
+            }
+            updates.push((v, nlo, nhi));
+        }
+        updates.sort_unstable_by_key(|&(v, _, _)| v);
+        Some(with_many_var_bounds(&parent.bound_changes, &updates))
     };
     let left_changes = fix_to_zero(&split.left_zero);
     let right_changes = fix_to_zero(&split.right_zero);
+
+    if left_changes.is_none() && right_changes.is_none() {
+        state.last_solved_id = None;
+        state.diving = false;
+        return;
+    }
 
     state.node_seq += 1;
     let id = state.node_seq;
@@ -250,17 +257,24 @@ fn branch_sos(state: &mut MipState, parent: &Node, split: Split) {
         branch_up: false,
         branch_frac: 1.0,
     };
-    let left = child(left_changes, basis.clone());
-    let right = child(right_changes, basis);
 
-    // Dive first into the child that keeps more of the current point's mass:
-    // it is the more likely to stay feasible and close quickly.
-    if split.left_mass >= split.right_mass {
-        state.open.push(right);
-        state.open.push(left);
-    } else {
-        state.open.push(left);
-        state.open.push(right);
+    // Dive first into the surviving child that keeps more of the current
+    // point's mass: it is the more likely to stay feasible and close quickly.
+    match (left_changes, right_changes) {
+        (Some(lc), Some(rc)) => {
+            let left = child(lc, basis.clone());
+            let right = child(rc, basis);
+            if split.left_mass >= split.right_mass {
+                state.open.push(right);
+                state.open.push(left);
+            } else {
+                state.open.push(left);
+                state.open.push(right);
+            }
+        }
+        (Some(lc), None) => state.open.push(child(lc, basis)),
+        (None, Some(rc)) => state.open.push(child(rc, basis)),
+        (None, None) => unreachable!(),
     }
     state.diving = true;
 }

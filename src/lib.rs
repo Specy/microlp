@@ -58,8 +58,9 @@ that is larger. Otherwise, the solve returns an error:
 
 * [`Error::Infeasible`]: the problem has no solution. No assignment meets every
   constraint and bound within the feasibility tolerance while every integer
-  variable takes a whole number. See [`Error::Infeasible`] for the exact
-  conditions.
+  variable takes a whole number and every special ordered set holds with its
+  zeroed members at zero within their bounds. See [`Error::Infeasible`] for the
+  exact conditions.
 * [`Error::Unbounded`]: the objective can improve forever.
 * [`Error::InternalError`]: a numerical failure the solver could not recover
   from. It returns this rather than an answer it could not verify.
@@ -118,17 +119,20 @@ When a solve call returns successfully:
 [`Solution::var_value`] reports the value computed by the solver. An integer
 or boolean variable's value is within [`SolveOptions::int_tol`] of an integer,
 but is not necessarily equal to one. Values such as `0.9999999` are normal.
-A variable fixed at an integer has that exact value. Round the value when you
-need an exact integer. [`Solution::var_domain`] identifies integer and boolean
-variables. Rounded values need not meet the constraints. For example, under
-`x <= 1e7 * y`, a `y` of `1e-6` allows `x` up to 10, but rounding `y` to zero
-forbids that value of `x`.
+An integer or boolean variable fixed at an integer has that exact value. A zero
+member of a special ordered set lies within [`Tolerances::feasibility`] of zero
+and is reported as computed. Round the value when you need an exact integer.
+[`Solution::var_domain`] identifies integer and boolean variables. Rounded
+values need not meet the constraints. For example, under `x <= 1e7 * y`, a `y`
+of `1e-6` allows `x` up to 10, but rounding `y` to zero forbids that value of
+`x`.
 
-For a problem without integer or boolean variables, [`Solution::dual`] returns
-a constraint's dual value, also called its shadow price. Pass the [`Constraint`]
-handle returned by [`Problem::add_constraint`]. The dual value is the rate at
-which the optimal objective changes as the constraint's right-hand side
-increases. [`Solution::reduced_cost`] returns a variable's reduced cost.
+For a problem without integer or boolean variables or special ordered sets,
+[`Solution::dual`] returns a constraint's dual value, also called its shadow
+price. Pass the [`Constraint`] handle returned by [`Problem::add_constraint`].
+The dual value is the rate at which the optimal objective changes as the
+constraint's right-hand side increases. [`Solution::reduced_cost`] returns a
+variable's reduced cost.
 
 # Known limitations
 
@@ -168,8 +172,9 @@ changes a variable's objective coefficient. [`Solution::fix_var`] fixes a
 variable to a value, and [`Solution::unfix_var`] releases a previous fix. Each
 edit consumes the solution even if it returns an error, and returns a new
 [`SolveOutcome`] on success. Clone the solution first if you need to keep it.
-For LPs, edits continue from the preceding solve and are usually much faster
-than starting over.
+For problems without integer or boolean variables or special ordered sets,
+edits continue from the preceding solve and are usually much faster than
+starting over.
 
 Edits return the same errors as solving. [`Error::Infeasible`] means the
 changed problem has no solution. [`Error::Unbounded`] means its objective can

@@ -73,7 +73,8 @@ Three principles shape everything:
 | `src/mip/search.rs` | The search itself: node visits, warm starts, branching, pruning, and the outer search loop. |
 | `src/mip/state.rs` | `MipState` (the complete, resumable search state) and `MipRun`. |
 | `src/mip/options.rs` | The public option and report types: `SolveOptions`, `ResumeOptions`, `Tolerances`, `Stats`, `SolutionStatus`, `TerminationReason`. |
-| `src/mip/node.rs` | `Node` (plain-data tree node) and `with_var_bounds` (a child's bound changes from its parent's). |
+| `src/mip/node.rs` | `Node` (plain-data tree node), `OpenNodes` (push-order list + bound index), and `with_var_bounds` / `with_many_var_bounds` (a child's bound changes from its parent's). |
+| `src/mip/sos.rs` | Special ordered sets (`SosSet`, SOS1/SOS2 satisfaction, most-violated selection, Beale–Tomlin splits, §5.5b). |
 | `src/mip/lattice.rs` | `ObjectiveLattice`: the values the objective takes at integral points where it lies on a lattice, and the integral bound pruning rounds a node's bound up to (§5.5). |
 | `src/mip/branching/` | Integrality checks and branch-variable selection (pseudocosts). |
 | `src/mip/params.rs` | Named, documented internal constants (see §7). |
@@ -84,7 +85,8 @@ Three principles shape everything:
 ## 2. Problem representation
 
 `Problem` stores the model in original user terms: objective coefficients, per-variable
-bounds and domains (`Real`, `Integer`, `Boolean`), and constraint rows.
+bounds and domains (`Real`, `Integer`, `Boolean`), constraint rows, and special ordered sets
+(`sos`, §5.5b).
 
 These normalizations happen at the boundary and hold everywhere inside:
 
@@ -120,10 +122,13 @@ These normalizations happen at the boundary and hold everywhere inside:
   that breaks this (`Problem::validate`): an objective or constraint coefficient that is NaN
   or infinite, a NaN bound or right-hand side, a lower bound of `+∞`, an upper bound of `−∞`,
   a right-hand side infinite on the side its row bounds (`−∞` on `≤`, `+∞` on `≥`, either on
-  `=`); then a warm-start hint that names a var outside the problem or gives a value that is
-  not finite (`Problem::validate_hint`). `Solution::add_constraint` refuses such a row
-  (`check_row`) and a malformed one, `Solution::fix_var` a value that is not finite. The
-  message names the value as given (`entry_bounds` leaves every refused bound as written).
+  `=`), and any special ordered set with a non-finite weight, an infinite member bound, or a
+  repeated SOS2 weight (`Problem::check_sos`); then a warm-start hint that names a var outside
+  the problem or gives a value that is not finite (`Problem::validate_hint`).
+  `Solution::add_constraint` refuses such a row (`check_row`) and a malformed one,
+  `Solution::fix_var` a value that is not finite. The message names the value as given
+  (`entry_bounds` leaves every refused variable bound as written; `check_sos` reads bounds
+  after `entry_bounds`, so bounds at or beyond `±2^52` appear as `±inf`).
   So the input holds no NaN, and an infinite bound or right-hand side means no bound or no
   constraint on that side. Arithmetic on magnitudes far outside the recommended range can
   still overflow `f64`: that is caught where rows and bounds enter the engine (`prepare_row`,
@@ -365,7 +370,7 @@ Node {
     lattice_bound: f64,                // lp_bound less the parent's dual slack: a lower
                                        // bound on its exactly feasible points (§5.5)
     depth, parent_id,                  // parent_id detects warm dives (§5.2)
-    branch_var: Option<usize>,         // None for the root, Some(var) for children
+    branch_var: Option<usize>,         // None for the root and SOS children, Some(var) for var branches
     branch_up, branch_frac             // metadata feeding pseudocost updates (§5.6)
 }
 ```
@@ -374,11 +379,11 @@ Reconstructing any node's starting state = apply its `bound_changes` on top of t
 bounds, load its `basis`, reoptimize. That is the whole trick: because nodes carry no live
 state, they are trivially storable, resumable, and cheap (a basis is `num_total_vars`
 bytes; a bound-change list holds at most one entry per var however deep the node, since a
-child sets the entry of the var it branches on).
+child sets the entry of each var it branches on).
 
-The optional branch variable is a correctness distinction: the root has no creating branch
-and therefore must never record a pseudocost observation. Every child stores the variable
-and direction that created it.
+The optional branch variable is a correctness distinction: the root and SOS children have no
+single-variable branch and therefore must never record a pseudocost observation. Every
+variable-branch child stores the variable and direction that created it.
 
 `MipState` is the complete, resumable search:
 
@@ -387,7 +392,7 @@ and direction that created it.
 | `solver` | the ONE live LP engine |
 | `root_bounds`, `applied` | original bounds + which changes are currently applied to the solver (for diffing when switching nodes) |
 | `open: OpenNodes` | the frontier: the nodes in push order (LIFO tail = current dive) and an index of them by `lp_bound`, which names the best-bound node on jumps |
-| `incumbent: Option<Incumbent>` | best integral solution: its values as computed + `objective = c·x` |
+| `incumbent: Option<Incumbent>` | best validated feasible solution: its values as computed + `objective = c·x` |
 | `node_seq`, `last_solved_id`, `diving` | warm-dive detection + node-selection mode |
 | `pseudocosts`, `stats`, `options`, `deadline`, `direction` | search intelligence and bookkeeping |
 | `objective_lattice` | the values the objective takes at integral points, where it lies on a lattice (§5.5) |
@@ -413,7 +418,7 @@ flowchart TD
     RS -->|Limit| I1((Interrupted<br/>resume re-enters initialize_root))
     RS -->|Infeasible| EI((Err Infeasible))
     RS -->|Unbounded| UF[resume_or_classify rebuilds<br/>zero-objective feasibility search]
-    UF -->|valid integer point| EU((Err Unbounded))
+    UF -->|valid feasible point| EU((Err Unbounded))
     UF -->|tree exhausted| EI
     UF -->|Limit| I1
     RS --> W[try_warm_start if configured:<br/>fix → LP-complete → validate → restore root]
@@ -452,9 +457,9 @@ force, which drops any widening a previous solve left on it (§7.3). Then one qu
 the cost of the visit: **is the solver already sitting at this node's parent's optimum?**
 
 - `last_solved_id == node.parent_id` → **warm dive**: the parent was the immediately
-  previously solved node, its basis is live in the solver, and the child differs by exactly
-  one tightened bound. Skip the basis load entirely; `reoptimize` is a short dual-simplex
-  run. This is the common case while diving.
+  previously solved node, its basis is live in the solver, and the child differs by one
+  tightened bound (or one or more `[0, 0]` fixings for an SOS child). Skip the basis load
+  entirely; `reoptimize` is a short dual-simplex run. This is the common case while diving.
 - Otherwise → **jump**: load the node's stored parent basis (one refactorization), then
   reoptimize. `last_solved_id` is cleared on every path where the solver moves away from a
   just-solved optimum (prune-after-solve, infeasible, requeue, incumbent adoption), so the
@@ -498,22 +503,25 @@ engine's start from the slack basis, then a loud error rather than a verdict.
 
 ### 5.4 Incumbents and the feasibility guard
 
-When a node's LP solution is integral within `int_tol` (default `1e-6`), it is a *candidate*
-— not yet an incumbent. Integral means every integer variable the search can branch on lies
-within `int_tol` of an integer; a variable whose node bounds fix it cannot be branched on,
-and the engine holds it exactly at its value (an integer variable its bounds fix has no
-bound tolerance, §7.2). Every solver-produced candidate enters `try_adopt_incumbent`, which
-takes the values as the engine computed them (nothing is rounded) and applies one validation
-funnel:
+When a node's LP solution is integral within `int_tol` (default `1e-6`) and satisfies every
+special ordered set within `Tolerances::feasibility` (`is_candidate`, §5.5b), it is a
+*candidate* — not yet an incumbent. Integral means every integer variable the search can
+branch on lies within `int_tol` of an integer; a variable whose node bounds fix it cannot be
+branched on, and the engine holds it exactly at its value (an integer variable its bounds fix
+has no bound tolerance, §7.2). Every solver-produced candidate enters `try_adopt_incumbent`,
+which takes the values as the engine computed them (nothing is rounded) and applies one
+validation funnel:
 
 1. `candidate_variables_feasible` rejects malformed lengths, non-finite values, crossed
    bounds, violations of the model's bounds (the root's: a warm-start hint fixes a variable
    up to `HINT_BOUNDS_SLACK` outside them, so the node's are not always within them), and
    integer variables off their integer by more than `int_tol`.
-2. `Solver::first_violated_row` validates the vector against the rows, the ones presolve
+2. `sos::values_satisfy` validates the reported values directly against every special ordered
+   set at `Tolerances::feasibility` (without consulting node bounds).
+3. `Solver::first_violated_row` validates the vector against the rows, the ones presolve
    dropped or rewrote included, within the absolute `Tolerances::feasibility` (default
    `1e-7`) floored at each row's round-off (§7.1).
-3. `objective_of` must produce a finite objective. A candidate whose objective cannot be
+4. `objective_of` must produce a finite objective. A candidate whose objective cannot be
    evaluated in `f64`, its terms (costs times values) or their sum overflowing, is an
    `InternalError` that says so, since no branching changes it (§7.9); a warm-start completion
    whose objective overflows drops its hint (§5.7).
@@ -552,9 +560,10 @@ can break the row; the docs warn of it, and a big-M coefficient no larger than t
 needs keeps that room small.
 
 During zero-objective unboundedness classification, the same funnel runs first; only a valid
-integer point returns `Err(Unbounded)`. If classification is interrupted before an incumbent
-exists, the public objective is evaluated from the original model coefficients and the
-current working values rather than from the temporary zero objective.
+feasible point (integral and SOS-feasible) returns `Err(Unbounded)`. If classification is
+interrupted before an incumbent exists, the public objective is evaluated from the original
+model coefficients and the current working values rather than from the temporary zero
+objective.
 
 The tolerance is deliberately **absolute**, never scaled by row magnitude: a relative
 tolerance (`1e-7·|rhs|`) evaluates to ~100 on a 1e9-scale row and would accept violations
@@ -634,19 +643,25 @@ verified, and a zero member can read `1e-9`.
 
 **Candidates.** A node's point is a candidate (`search::is_candidate`) when it is integral
 within `int_tol` and every set holds within the contract. `try_adopt_incumbent` checks the
-sets again, at the same contract, whoever calls it (the warm start included), and that check
+reported values directly against the sets at the same contract (`sos::values_satisfy`,
+without consulting node bounds), whoever calls it (the warm start included), and that check
 is what guards an incumbent: a point it rejects goes to `process_integral_candidate`'s
 re-branch, which takes an integer var off its integer at `int_tol = 0`, else a set violated
-by a member that is not exactly zero (`zero_tol = None`), whose child holds it at zero.
+by a member that is not exactly zero (`zero_tol = None`), whose child sets its bounds to
+`[0, 0]` (exact zero for an integer member, within the bound tolerance for a continuous one).
 
 **Branching** is one decision (`choose_branch`): an integer var off its integer first, by
 pseudocost, else the most violated set (`sos::most_violated`: the most mass outside the
 heaviest group of members the set allows nonzero, the first set on a tie), split
-Beale–Tomlin style (`SosSet::split`). With
+Beale–Tomlin style (`SosSet::split_nz`). With
 the counted nonzero members at positions `a..=b` and the weighted mean of their weights
-choosing `r`, SOS1 takes `a ≤ r < b` (left zeroes `> r`, right `≤ r`), SOS2 `a < r < b`
+choosing `r` (or the span midpoint `a + (b - a) / 2` for an SOS1 whose weights across `a..=b`
+are all equal), SOS1 takes `a ≤ r < b` (left zeroes `> r`, right `≤ r`), SOS2 `a < r < b`
 (left zeroes `> r`, right `< r`, `r` free in both): the left child zeroes `b`, the right `a`,
-so both exclude the point. Integer branching keeps priority because set children record no
+so both exclude the point. `branch_sos` merges the zeroed members into the parent's bound
+changes in one linear pass (`with_many_var_bounds`) and dives first into the surviving child
+that keeps more of the current point's mass (`left_mass >= right_mass`). Integer branching
+keeps priority because set children record no
 pseudocost. Picking the first violated set instead made the tree grow with the number of
 sets: on six synthetic interconnector loss curves (`src/tests/sos_losses.rs`, seeds 0–23),
 81,395 nodes against 738, at the same optima. Two rules make the search terminate whatever
@@ -656,8 +671,8 @@ the tolerances:
   child fixes at least one member still free, and the free members strictly decrease along
   any path.
 - A fixing intersects the member's bounds in force with `[0, 0]`, as `(max(lo, 0), min(hi,
-  0))`: a member whose bounds exclude zero gives its child crossed bounds, which
-  `apply_node_bounds` prunes without an LP, instead of widening them.
+  0))`: a member whose bounds exclude zero gives crossed bounds, so `branch_sos` prunes that
+  side immediately instead of pushing a dead node or widening the bounds.
 
 **Presolve.** Dual fixing (§7.4) reads only the rows, which do not hold a set: it would fix an
 integer member that nothing in the rows stops at a nonzero bound, two such members in one
@@ -1598,9 +1613,9 @@ limitation below). Fixing one var of the group (a reference angle) removes the s
 
 | Situation | Behavior |
 |---|---|
-| A number of the model no solve can take (§2), a warm-start hint naming a var outside the problem or giving a value that is not finite, a row added to a solution that repeats a var or names one outside the problem, a `fix_var` value that is not finite | `InvalidOperation` from the call, before presolve and the engine (the value as the user gave it, with the var's index or the constraint's) |
+| A number of the model no solve can take (§2), a warm-start hint naming a var outside the problem or giving a value that is not finite, a row added to a solution that repeats a var or names one outside the problem, a `fix_var` value that is not finite | `InvalidOperation` from the call, before presolve and the engine (the value as given, except `±2^52` bounds promoted to `±inf` in `check_sos`, with the var's, constraint's, or non-trivial set's index) |
 | A row or a bound whose magnitudes overflow `f64` in the engine's scaled units (a model far outside the recommended range) | `InternalError` where it enters the engine (`prepare_row`, `Solver::set_var_bounds`), never `Infeasible`; a presolve rewrite that overflows gives its row back as written (§7.4) |
-| Root LP unbounded on a MILP | run a resumable zero-objective integer-feasibility search; any integer point proves `Unbounded`, exhaustion proves `Infeasible` |
+| Root LP unbounded on a MILP or SOS problem | run a resumable zero-objective feasibility search; any integral, SOS-feasible point proves `Unbounded`, exhaustion proves `Infeasible` |
 | Node LP infeasible | prune (correct: the engine returns `Infeasible` only on a proof, §7.3) |
 | A violated row no var can repair and whose certificate proves nothing, after the rebuild, the taboo and the last resorts | one solve from the slack basis, then `InternalError`, never `Infeasible`; on a node LP, the search's own slack-basis retry too |
 | Node LP unbounded | only numerical, the node's relaxation being bounded: the search's one slack-basis retry, then `InternalError` (§5.3) |
@@ -1609,7 +1624,7 @@ limitation below). Fixing one var of the group (a reference angle) removes the s
 | A basis the factorization finds singular (after a pivot on an entry tiny beside its column, or loaded) | repaired: the slack of a row no pivot took replaces each dependent column (a var with both bounds finite where the factorization's choice has an infinite bound and a second factorization allows, §7.8), and the solve goes on; within a phase the change back is taboo, unless the step whose refactorization found the basis singular moved its row (§3, §7.8) |
 | Basis bookkeeping found inconsistent when a singular basis is repaired (a var basic twice, or a slack's non-basic position held by another var) | panic: a bug, never repaired |
 | A node LP's objective, a candidate's, or an LP answer's, that cannot be evaluated in `f64`, its terms (costs times values) or their sum overflowing | `InternalError` that says so, never a bound, an incumbent or an answer, even where the exact objective is representable (§7.9) |
-| Integral candidate failing the guard with no integer variable to branch on | `InternalError`, never force-accepted. The engine verified the point on its own rows, and with nothing to branch on every integer variable is exactly integral (one its bounds fix the engine holds on its value), where a row presolve dropped or rewrote holds as written: the failure is a reduction that did not keep the point (§5.4) |
+| Candidate failing the guard with no integer variable or special ordered set left to branch on | `InternalError`, never force-accepted. The engine verified the point on its own rows, and with nothing to branch on every integer variable is exactly integral (one its bounds fix the engine holds on its value) and every set has no unfixed nonzero violation, where a row presolve dropped or rewrote holds as written: the failure is a reduction that did not keep the point (§5.4, §5.5b) |
 | Verified state unreachable (`MAX_PHASE_ROUNDS` alternations, or a vertex whose values miss its rows through every factorization of the verification's ladder, again after the solve starts over from the slack basis) | `InternalError`, never an unverified optimum |
 | Any `InternalError` of a model outside the recommended coefficient range | its message names the constraint and the variable whose coefficients span the most, those of them outside the range (§7.7) |
 | A finished LP's answer misses a row presolve dropped or rewrote | the engine takes the row over and resumes from its basis (§3.1); a miss of an engine row or a bound after that is an `InternalError`: the engine holds both to the contract less the round-off of its own evaluation |
@@ -1622,7 +1637,7 @@ limitation below). Fixing one var of the group (a reference angle) removes the s
 | Limit with no incumbent | `SolveOutcome::Interrupted`; only reason, stats, and resume are exposed |
 | Search exhausted, no incumbent | `Err(Infeasible)` |
 | Presolve finds the model infeasible | solve the model as written, without presolve (debug log): the engine or the search decides |
-| Warm-start hint out of range or beyond the engine's scaled units, infeasible, fractional, or limited, or its LP completion's objective overflows `f64` or the completion fails with an engine error | hint dropped (debug log), root bounds and basis restored, solve proceeds cold |
+| Warm-start hint out of range or beyond the engine's scaled units, infeasible, fractional, violating a special ordered set, or limited, or its LP completion's objective overflows `f64` or the completion fails with an engine error | hint dropped (debug log), root bounds and basis restored, solve proceeds cold |
 | Error while restoring the root after a warm start | propagated: it belongs to the main search |
 | Edit makes the problem infeasible | `Err(Infeasible)` from the re-solve — on the *composed base problem*, never on leaf state |
 
@@ -1724,9 +1739,9 @@ dives a specific home:
 - **Primal heuristics.** A bounded dive can run after a valid root or node LP. It must restore
   the search bounds/basis bookkeeping and submit a completed solver point through
   `try_adopt_incumbent(state)`; heuristic candidates receive no validation shortcut.
-- **SOS1/SOS2.** Detection fits naturally in presolve. `Node.bound_changes` already supports
-  multi-variable bound decisions, but propagation and basis bookkeeping must still obey the
-  node-visit contracts above.
+- **SOS1/SOS2 detection & propagation.** Explicit SOS1/SOS2 branching is implemented
+  (§5.5b); automatic detection of implicit SOS structure in presolve and node-level SOS bound
+  propagation remain future extensions, obeying the node-visit contracts above.
 - **Basis aging / node memory** and an anti-cycling fallback remain independent
   engine/search-policy improvements; see §10.
 

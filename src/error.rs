@@ -8,8 +8,9 @@ pub enum Error {
     ///
     /// No assignment satisfies the constraints and bounds within
     /// [`Tolerances::feasibility`](crate::Tolerances::feasibility) while each
-    /// integer variable is at an integer within its bounds. Variables with
-    /// equal bounds must be exactly at that value. Increasing
+    /// integer variable is at an integer within its bounds and every special
+    /// ordered set holds with its zeroed members at zero within their bounds.
+    /// Variables with equal bounds must be at that value. Increasing
     /// [`SolveOptions::int_tol`](crate::SolveOptions::int_tol) does not make
     /// a model with no integer solution feasible.
     ///
@@ -33,16 +34,23 @@ pub enum Error {
     /// coefficient, constraint coefficient, bound, and right-hand side must
     /// be finite, except that a bound or right-hand side may be infinite on
     /// the side it leaves open (see
-    /// [`Problem::solve_with`](crate::Problem::solve_with)). It can also mean
-    /// a warm-start hint names a variable outside the problem or gives it a
-    /// NaN or infinite value, a constraint added to a solution repeats a
-    /// variable or contains a variable index outside the problem, or
+    /// [`Problem::solve_with`](crate::Problem::solve_with)). Special ordered
+    /// set weights must be finite (and distinct for SOS2), and every member
+    /// must have finite bounds on both sides (see
+    /// [`Problem::add_sos1_constraint`](crate::Problem::add_sos1_constraint)
+    /// and
+    /// [`Problem::add_sos2_constraint`](crate::Problem::add_sos2_constraint)).
+    /// It can also mean a warm-start hint names a variable outside the problem
+    /// or gives it a NaN or infinite value, a constraint added to a solution
+    /// repeats a variable or contains a variable index outside the problem, or
     /// [`Solution::fix_var`](crate::Solution::fix_var) receives a NaN or
     /// infinite value.
     ///
     /// The message identifies the invalid input. For an invalid number, it
-    /// gives the value as provided and identifies the variable by index or
-    /// the constraint by its order of addition.
+    /// gives the value (with variable bounds at or beyond `±2^52` shown as
+    /// `±inf`) and identifies the variable by index, the constraint by its
+    /// order of addition, or the special ordered set by its index among
+    /// non-trivial sets.
     InvalidOperation(String),
     /// An unexpected numerical or structural failure stopped the solve. The
     /// solver returns this error instead of a solution it could not verify.

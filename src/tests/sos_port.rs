@@ -202,12 +202,12 @@ fn sets_hold_across_the_feasibility_tolerance() {
 }
 
 /// A member counts as zero within the bound contract at `[0, 0]`, no more:
-/// `y` at `5e-4`, the relaxation's value, is a member the set must switch
-/// off, while one at `5e-8`, within the default `1e-7`, is zero as a bound
-/// at zero holds it, and is reported as computed.
+/// `y` at `2e-7`, just beyond the default `1e-7`, is a member the set must
+/// switch off, while one at `5e-8`, within `1e-7`, is zero as a bound at zero
+/// holds it, and is reported as computed.
 #[test]
 fn a_member_counts_as_zero_within_the_bound_tolerance_only() {
-    for (y_max, branches) in [(5e-4, true), (5e-8, false)] {
+    for (y_max, branches) in [(2e-7, true), (5e-8, false)] {
         let mut p = Problem::new(OptimizationDirection::Maximize);
         let x = p.add_var(1.0, (0.0, 1.0));
         let y = p.add_var(1.0, (0.0, y_max));
@@ -243,4 +243,241 @@ fn a_set_solution_has_no_duals() {
     assert_eq!(solution.dual(row), None);
     assert_eq!(solution.duals(), None);
     assert_eq!(solution.reduced_cost(x), None);
+}
+
+/// Unboundedness classification preserves special ordered sets: an unbounded
+/// non-member variable makes a set-feasible model `Unbounded`, while an
+/// unbounded relaxation whose sets admit no feasible point is `Infeasible`.
+#[test]
+fn unbounded_relaxation_with_sos_classifies_feasible_and_infeasible() {
+    // Feasible SOS1 alongside an unbounded non-member variable -> Unbounded.
+    let mut p = Problem::new(OptimizationDirection::Maximize);
+    let _u = p.add_var(1.0, (0.0, f64::INFINITY));
+    let x = p.add_var(0.0, (0.0, 1.0));
+    let y = p.add_var(0.0, (0.0, 1.0));
+    p.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Ge, 1.0);
+    p.add_sos1_constraint([(x, 1.0), (y, 2.0)]);
+    assert!(matches!(p.solve(), Err(Error::Unbounded)));
+
+    // Infeasible SOS1 alongside an unbounded relaxation -> Infeasible.
+    let mut p = Problem::new(OptimizationDirection::Maximize);
+    let _u = p.add_var(1.0, (0.0, f64::INFINITY));
+    let x = p.add_var(0.0, (1.0, 2.0));
+    let y = p.add_var(0.0, (1.0, 2.0));
+    p.add_sos1_constraint([(x, 1.0), (y, 2.0)]);
+    assert!(matches!(p.solve(), Err(Error::Infeasible)));
+}
+
+/// A bound at or above `2^52` (`entry_bounds` treats it as infinite) is
+/// refused on a set member, just like `f64::INFINITY`, while `2^52 - 1` is
+/// finite and accepted.
+#[test]
+fn member_bound_at_infinite_threshold_is_refused() {
+    let threshold = 2.0_f64.powi(52);
+    for bounds in [
+        (0.0, threshold),
+        (-threshold, 0.0),
+        (0.0, f64::MAX),
+        (f64::MIN, 0.0),
+    ] {
+        let mut p = Problem::new(OptimizationDirection::Minimize);
+        let x = p.add_var(1.0, bounds);
+        let y = p.add_var(1.0, (0.0, 1.0));
+        p.add_sos1_constraint([(x, 1.0), (y, 2.0)]);
+        match p.solve() {
+            Err(Error::InvalidOperation(msg)) => {
+                assert!(msg.contains("needs finite bounds"), "{bounds:?}: {msg}")
+            }
+            other => panic!("bounds {bounds:?}: expected InvalidOperation, got {other:?}"),
+        }
+    }
+
+    let mut p = Problem::new(OptimizationDirection::Minimize);
+    let x = p.add_var(1.0, (0.0, threshold - 1.0));
+    let y = p.add_var(1.0, (0.0, 1.0));
+    p.add_sos1_constraint([(x, 1.0), (y, 2.0)]);
+    assert!(p.solve().is_ok());
+}
+
+/// `set_rhs` and `set_obj_coeff` post-solve edits keep SOS1 and SOS2 in force
+/// where the LP relaxation strictly violates the set at every step.
+#[test]
+fn set_rhs_and_set_obj_coeff_edits_preserve_sos() {
+    // SOS1: x in [0, 6], y in [0, 10], x + y <= cap (8 then 10). At every step
+    // the LP relaxation puts mass on both x and y, so SOS1 is strictly binding.
+    let mut p = Problem::new(OptimizationDirection::Maximize);
+    let x = p.add_var(3.0, (0.0, 6.0));
+    let y = p.add_var(2.0, (0.0, 10.0));
+    let cap = p.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Le, 8.0);
+    // LP relaxation would get 3*6 + 2*2 = 22.
+    let relaxed = solve(&p).objective();
+    assert!(close(relaxed, 22.0));
+    p.add_sos1_constraint([(x, 1.0), (y, 2.0)]);
+
+    // SOS1 optimum: x = 6 (18) beats y = 8 (16).
+    let sol = solve(&p);
+    assert!(close(sol.objective(), 18.0));
+    assert!(close(sol.var_value(x), 6.0));
+    assert!(sol.var_value(y).abs() <= 1e-7);
+
+    // Raise capacity to 10: LP would get 26; SOS1 flips to y = 10 (20 > 18).
+    let sol = sol.set_rhs(cap, 10.0).unwrap().into_solution().unwrap();
+    assert!(close(sol.objective(), 20.0));
+    assert!(close(sol.var_value(y), 10.0));
+    assert!(sol.var_value(x).abs() <= 1e-7);
+
+    // Raise x's objective to 4: LP would get 32; SOS1 flips back to x = 6 (24 > 20).
+    let sol = sol.set_obj_coeff(x, 4.0).unwrap().into_solution().unwrap();
+    assert!(close(sol.objective(), 24.0));
+    assert!(close(sol.var_value(x), 6.0));
+    assert!(sol.var_value(y).abs() <= 1e-7);
+
+    // SOS2 `set_rhs` edit on a nonconvex piecewise-linear curve.
+    let mut p = Problem::new(OptimizationDirection::Minimize);
+    let t = [0.0, 1.0, 2.0, 3.0];
+    let f = [0.0, 4.0, 1.0, 5.0];
+    let lam: Vec<Variable> = f.iter().map(|&fi| p.add_var(fi, (0.0, 1.0))).collect();
+    p.add_constraint(lam.iter().map(|&l| (l, 1.0)), ComparisonOp::Eq, 1.0);
+    let abscissa = p.add_constraint(
+        lam.iter().zip(t).map(|(&l, ti)| (l, ti)),
+        ComparisonOp::Eq,
+        1.5,
+    );
+    p.add_sos2_constraint(lam.iter().zip(t).map(|(&l, ti)| (l, ti)));
+    let sol = solve(&p);
+    // At x = 1.5, segment [1, 2] gives (4 + 1) / 2 = 2.5 (convex hull would be 0.75).
+    assert!(close(sol.objective(), 2.5));
+    // Move abscissa to 0.5: segment [0, 1] gives (0 + 4) / 2 = 2.0 (convex hull 0.25).
+    let sol = sol.set_rhs(abscissa, 0.5).unwrap().into_solution().unwrap();
+    assert!(close(sol.objective(), 2.0));
+    assert!(close(sol.var_value(lam[0]), 0.5));
+    assert!(close(sol.var_value(lam[1]), 0.5));
+}
+
+/// Lower-bound dual-fixing lock (`bad_dec`) on integer SOS members, paired
+/// with an unlocked non-member integer variable that presolve may still fix.
+#[test]
+fn presolve_locks_lower_bound_dual_fix_on_sos_members_only() {
+    for presolve in [true, false] {
+        let mut p = Problem::new(OptimizationDirection::Minimize);
+        let x = p.add_integer_var(1.0, (-5, 5));
+        let y = p.add_integer_var(1.0, (-5, 5));
+        let z = p.add_integer_var(1.0, (-5, 5));
+        p.add_sos1_constraint([(x, 1.0), (y, 2.0)]);
+        let options = SolveOptions {
+            presolve,
+            ..SolveOptions::default()
+        };
+        let sol = p.solve_with(options).unwrap().into_solution().unwrap();
+        // z = -5, and one of x, y at -5 (the other at 0) -> optimum -10.
+        assert_eq!(sol.objective(), -10.0, "presolve {presolve}");
+        assert_eq!(sol.var_value(z), -5.0);
+        assert_eq!(sol.var_value(x) * sol.var_value(y), 0.0);
+    }
+}
+
+/// Descending weights relative to variable creation order exercise sorting in
+/// `branch_sos`, and strictly negative zero-excluding bounds exercise
+/// `hi.min(0.0)` crossed-bound pruning (including at `node_limit = 0`).
+#[test]
+fn descending_weights_and_negative_zero_excluding_bounds() {
+    // Nonconvex PWL with breakpoints assigned in descending order of var index.
+    let mut p = Problem::new(OptimizationDirection::Minimize);
+    let t = [3.0, 2.0, 1.0, 0.0];
+    let f = [4.0, 1.0, 3.0, 0.0];
+    let lam: Vec<Variable> = f.iter().map(|&fi| p.add_var(fi, (0.0, 1.0))).collect();
+    p.add_constraint(lam.iter().map(|&l| (l, 1.0)), ComparisonOp::Eq, 1.0);
+    p.add_constraint(
+        lam.iter().zip(t).map(|(&l, ti)| (l, ti)),
+        ComparisonOp::Eq,
+        1.5,
+    );
+    p.add_sos2_constraint(lam.iter().zip(t).map(|(&l, ti)| (l, ti)));
+    let sol = solve(&p);
+    assert!(close(sol.objective(), 2.0));
+    assert!(close(sol.var_value(lam[1]), 0.5));
+    assert!(close(sol.var_value(lam[2]), 0.5));
+
+    // Two members strictly below zero in an SOS1: both split children cross
+    // immediately via `hi.min(0.0)`, proving `Infeasible` even at node_limit 0.
+    let mut p = Problem::new(OptimizationDirection::Minimize);
+    let a = p.add_var(1.0, (-2.0, -1.0));
+    let b = p.add_var(1.0, (-2.0, -1.0));
+    p.add_sos1_constraint([(a, 2.0), (b, 1.0)]);
+    let options = SolveOptions {
+        node_limit: Some(0),
+        ..SolveOptions::default()
+    };
+    assert!(matches!(p.solve_with(options), Err(Error::Infeasible)));
+}
+
+/// `check_sos` validates all weights before member bounds (independent of
+/// NaN sign bit) and detects `-0.0` vs `+0.0` as repeated SOS2 weights.
+#[test]
+fn check_sos_weight_validation_order_and_signed_zero_sos2() {
+    for nan in [f64::NAN, -f64::NAN] {
+        let mut p = Problem::new(OptimizationDirection::Minimize);
+        let unbounded = p.add_var(1.0, (0.0, f64::INFINITY));
+        let bounded = p.add_var(1.0, (0.0, 1.0));
+        p.add_sos1_constraint([(bounded, nan), (unbounded, 1.0)]);
+        match p.solve() {
+            Err(Error::InvalidOperation(msg)) => {
+                assert!(msg.contains("invalid weight"), "{nan}: {msg}")
+            }
+            other => panic!("expected InvalidOperation for {nan}, got {other:?}"),
+        }
+    }
+
+    let mut p = Problem::new(OptimizationDirection::Minimize);
+    let a = p.add_var(1.0, (0.0, 1.0));
+    let b = p.add_var(1.0, (0.0, 1.0));
+    let c = p.add_var(1.0, (0.0, 1.0));
+    p.add_sos2_constraint([(a, 0.0), (b, -0.0), (c, 1.0)]);
+    match p.solve() {
+        Err(Error::InvalidOperation(msg)) => {
+            assert!(msg.contains("repeats the weight 0:"), "{msg}")
+        }
+        other => panic!("expected InvalidOperation, got {other:?}"),
+    }
+}
+
+/// Fractional integer SOS members exercise `branch_var` followed by
+/// `branch_sos` updating the same variable's entry in `bound_changes`, along
+/// with overlapping SOS1 + SOS2, `mip_gap`, `dual_fixing: false`, and
+/// `presolve: false`.
+#[test]
+fn fractional_integer_sos_members_and_solver_options() {
+    let mut p = Problem::new(OptimizationDirection::Maximize);
+    let x = p.add_integer_var(3.0, (0, 5));
+    let y = p.add_integer_var(4.0, (0, 5));
+    let z = p.add_integer_var(2.0, (0, 5));
+    // Forces fractional root LP values on integer SOS members.
+    p.add_constraint([(x, 2.0), (y, 2.0), (z, 2.0)], ComparisonOp::Le, 7.0);
+    p.add_sos1_constraint([(x, 3.0), (y, 1.0), (z, 2.0)]);
+    for (presolve, dual_fixing) in [(true, true), (true, false), (false, false)] {
+        let options = SolveOptions {
+            presolve,
+            dual_fixing,
+            ..SolveOptions::default()
+        };
+        let sol = p.solve_with(options).unwrap().into_solution().unwrap();
+        // Best single integer <= 3.5 is y = 3 -> obj 12.
+        assert!(close(sol.objective(), 12.0));
+        assert!(close(sol.var_value(y), 3.0));
+        assert!(sol.var_value(x).abs() <= 1e-7 && sol.var_value(z).abs() <= 1e-7);
+    }
+
+    // `mip_gap` on a pure-continuous SOS2 model stops cleanly with valid gap.
+    let m = crate::tests::sos_losses::loss_model(5, true);
+    let options = SolveOptions {
+        mip_gap: 0.05,
+        ..SolveOptions::default()
+    };
+    let sol = m
+        .problem
+        .solve_with(options)
+        .unwrap()
+        .into_solution()
+        .unwrap();
+    assert!(sol.gap().is_some_and(|g| g <= 0.05 + 1e-9));
 }

@@ -34,8 +34,9 @@ impl SolveState {
 /// Use [`Solution::status`] to distinguish a proven optimum from an assignment
 /// that is feasible without a proof of optimality. Edits consume the
 /// solution even if they return an error. Clone it first if you need to keep
-/// the preceding solution. LP edits continue from the preceding solve and
-/// are usually much faster than starting over.
+/// the preceding solution. For problems without integer or boolean variables
+/// or special ordered sets, edits continue from the preceding solve and are
+/// usually much faster than starting over.
 #[derive(Clone)]
 pub struct Solution {
     pub(crate) direction: OptimizationDirection,
@@ -117,8 +118,11 @@ impl Solution {
     /// [`Tolerances::feasibility`](crate::Tolerances::feasibility). An integer
     /// or boolean variable's value is within the integrality tolerance
     /// [`SolveOptions::int_tol`] of an integer, but it need not equal that
-    /// integer. Values like `0.9999999` are normal. A variable fixed at an
-    /// integer by its bounds, the solve, or an edit has that exact value.
+    /// integer. Values like `0.9999999` are normal. An integer or boolean
+    /// variable fixed at an integer by its bounds, the solve, or an edit has
+    /// that exact value. A zero member of a special ordered set lies within
+    /// `Tolerances::feasibility` of zero and is likewise reported as computed
+    /// (so it may read `1e-9` rather than `0.0`).
     /// Round integer and boolean values where you need exact integers.
     /// [`Solution::var_domain`] tells you which variables to round, and its
     /// documentation explains why the rounded values need not meet the
@@ -383,9 +387,10 @@ impl Solution {
     /// [`SolveOutcome`] uses this solution's per-call time limit, node limit,
     /// and MIP gap.
     ///
-    /// An LP continues from the preceding solve and usually solves much
-    /// faster than starting over. The new solution's
-    /// [dual values](Solution::dual) describe the edited problem. For a MILP,
+    /// For a problem without integer or boolean variables or special ordered
+    /// sets, the edit continues from the preceding solve and usually solves
+    /// much faster than starting over, and the new solution's
+    /// [dual values](Solution::dual) describe the edited problem. Otherwise,
     /// this solution is used as a warm start if it remains feasible for the
     /// edited problem.
     ///
@@ -479,9 +484,11 @@ impl Solution {
     /// again. The returned [`SolveOutcome`] uses this solution's per-call time
     /// limit, node limit, and MIP gap.
     ///
-    /// An LP continues from the preceding solve and usually solves much
-    /// faster than starting over. For a MILP, this solution is used as a warm
-    /// start. Changing the objective does not make this solution infeasible.
+    /// For a problem without integer or boolean variables or special ordered
+    /// sets, the edit continues from the preceding solve and usually solves
+    /// much faster than starting over. Otherwise, this solution is used as a
+    /// warm start. Changing the objective does not make this solution
+    /// infeasible.
     ///
     /// # Errors
     ///
