@@ -124,24 +124,6 @@ pub fn objective_of(spec: &ModelSpec, values: &[f64]) -> f64 {
         .sum()
 }
 
-/// Integer bounds in the shadow spec originate from the adapters' i32 clamp,
-/// so this conversion is exact; anything else is a corpus bug worth a panic.
-fn int_bound(x: f64) -> i32 {
-    if x <= i32::MIN as f64 {
-        i32::MIN
-    } else if x >= i32::MAX as f64 {
-        i32::MAX
-    } else {
-        let r = x.round();
-        assert!(
-            (x - r).abs() < 1e-9,
-            "non-integral bound {} on an integer variable",
-            x
-        );
-        r as i32
-    }
-}
-
 // ---------------------------------------------------------------------------
 // microlp
 // ---------------------------------------------------------------------------
@@ -165,9 +147,7 @@ impl Contender for Microlp {
             .iter()
             .map(|v| match v.domain {
                 Domain::Real => problem.add_var(v.obj_coeff, (v.min, v.max)),
-                Domain::Integer => {
-                    problem.add_integer_var(v.obj_coeff, (int_bound(v.min), int_bound(v.max)))
-                }
+                Domain::Integer => problem.add_integer_var(v.obj_coeff, (v.min, v.max)),
             })
             .collect();
         for c in &inst.spec.constraints {

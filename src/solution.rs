@@ -162,7 +162,7 @@ impl Solution {
     ///
     /// let mut problem = Problem::new(OptimizationDirection::Maximize);
     /// let x = problem.add_var(1.0, (0.0, 2.5));
-    /// let n = problem.add_integer_var(2.0, (0, 10));
+    /// let n = problem.add_integer_var(2.0, (0.0, 10.0));
     /// problem.add_constraint(&[(x, 1.0), (n, 1.0)], ComparisonOp::Le, 7.5);
     /// let solution = problem.solve().unwrap().into_solution().unwrap();
     ///

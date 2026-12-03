@@ -27,7 +27,7 @@ mod tests_feasibility {
     struct Model {
         direction: OptimizationDirection,
         reals: Vec<(f64, (f64, f64))>,
-        integer: Option<(f64, (i32, i32))>,
+        integer: Option<(f64, (f64, f64))>,
         rows: Vec<Row>,
     }
 
@@ -125,7 +125,7 @@ mod tests_feasibility {
         // Fixed at zero and in no row, the integer variable puts the solve on
         // the MIP path, where #44 failed.
         let integer = if tc.draw(gs::booleans()) {
-            Some((coeff(tc, -1, 1), (0, 0)))
+            Some((coeff(tc, -1, 1), (0.0, 0.0)))
         } else {
             None
         };

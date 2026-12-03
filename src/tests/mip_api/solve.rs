@@ -137,7 +137,7 @@ fn positive_mip_gap_returns_a_feasible_solution_with_gap_reason() {
 fn problem_var_domain_returns_each_variables_domain() {
     let mut p = Problem::new(OptimizationDirection::Minimize);
     let x = p.add_var(1.0, (0.0, 1.0));
-    let n = p.add_integer_var(1.0, (0, 3));
+    let n = p.add_integer_var(1.0, (0.0, 3.0));
     let b = p.add_binary_var(1.0);
     assert_eq!(p.var_domain(x), VarDomain::Real);
     assert_eq!(p.var_domain(n), VarDomain::Integer);
@@ -164,7 +164,7 @@ fn problem_var_domain_panics_on_a_variable_outside_the_problem() {
 fn milp_solution_var_domain_returns_each_variables_domain_across_edits() {
     let mut p = Problem::new(OptimizationDirection::Maximize);
     let x = p.add_var(1.0, (0.0, 2.5));
-    let n = p.add_integer_var(2.0, (0, 10));
+    let n = p.add_integer_var(2.0, (0.0, 10.0));
     let b = p.add_binary_var(1.0);
     p.add_constraint(&[(x, 1.0), (n, 1.0), (b, 1.0)], ComparisonOp::Le, 7.5);
     let domains = [

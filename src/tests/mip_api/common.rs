@@ -5,8 +5,8 @@ use crate::*;
 pub(super) fn int_2var_problem() -> (Problem, Variable, Variable) {
     // minimize 3a + 4b s.t. a + 2b >= 5, 3a + b >= 4; a,b int in [0,10] → a=1,b=2, obj 11.
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let a = p.add_integer_var(3.0, (0, 10));
-    let b = p.add_integer_var(4.0, (0, 10));
+    let a = p.add_integer_var(3.0, (0.0, 10.0));
+    let b = p.add_integer_var(4.0, (0.0, 10.0));
     p.add_constraint(&[(a, 1.0), (b, 2.0)], ComparisonOp::Ge, 5.0);
     p.add_constraint(&[(a, 3.0), (b, 1.0)], ComparisonOp::Ge, 4.0);
     (p, a, b)
