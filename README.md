@@ -48,7 +48,7 @@ use microlp::{Problem, OptimizationDirection, ComparisonOp};
 // with 0 <= y <= 3.
 let mut problem = Problem::new(OptimizationDirection::Maximize);
 let x = problem.add_var(1.0, (0.0, f64::INFINITY));
-let y = problem.add_integer_var(2.0, (0, 3));
+let y = problem.add_integer_var(2.0, (0.0, 3.0));
 
 // Subject to x + y <= 4 and 2x + y >= 2.
 problem.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Le, 4.0);
@@ -79,16 +79,26 @@ use microlp::{ComparisonOp, LinearExpr, OptimizationDirection, Problem};
 
 let mut problem = Problem::new(OptimizationDirection::Minimize);
 
-let x = problem.add_var(1.5, (0.0, f64::INFINITY)); // real, x >= 0
-let y = problem.add_integer_var(1.0, (-10, 10));    // integer, -10 <= y <= 10
-let z = problem.add_binary_var(2.0);                // boolean: 0 or 1
+let x = problem.add_var(1.5, (0.0, f64::INFINITY));         // real, x >= 0
+let y = problem.add_integer_var(1.0, (-10.0, 10.0));        // integer, -10 <= y <= 10
+let z = problem.add_binary_var(2.0);                        // boolean: 0 or 1
+let n = problem.add_integer_var(0.5, (0.0, f64::INFINITY)); // integer, n >= 0
 ```
+
+An integer variable's bounds are tightened inward to whole numbers:
+`(-32.3, 50.5)` means `-32 <= y <= 50`. A bound within `1e-6` of a whole number
+(or `1e-14` of its size, for a large bound) is taken as that number, so a
+computed bound like `3.0000000000000004` stays `3`. A range with no whole
+number in it, such as `(0.4, 0.6)`, is infeasible. `i32::MAX as f64` is a
+finite bound like any other; use `f64::INFINITY` for no bound.
 
 A bound with magnitude 2^52 (about 4.5e15) or more on its side of infinity is
 treated as infinite. An upper bound of `f64::MAX` or `i64::MAX` therefore means
 there is no upper bound. When `min >= max`, microlp keeps the
 bounds as given, so a variable fixed at such a value stays fixed and an empty
-range stays infeasible. microlp uses a constraint's right-hand side as given,
+range stays infeasible. For an integer variable, these rules apply to the
+bounds after they are tightened to whole numbers. microlp uses a constraint's
+right-hand side as given,
 even when its magnitude is that large. You can express a bound such as
 `x <= 5e15` as a constraint.
 
@@ -392,7 +402,7 @@ fn main() -> Result<(), Error> {
     let hours = [4.0, 3.0, 2.0, 6.0];
     let units: Vec<_> = profit
         .iter()
-        .map(|&p| problem.add_integer_var(p, (0, 10)))
+        .map(|&p| problem.add_integer_var(p, (0.0, 10.0)))
         .collect();
     problem.add_constraint(
         units.iter().zip(&hours).map(|(&v, &h)| (v, h)),

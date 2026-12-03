@@ -24,8 +24,8 @@ fn close(a: f64, b: f64) -> bool {
 fn presolve_leaves_integer_members_of_a_set_free() {
     for presolve in [true, false] {
         let mut p = Problem::new(OptimizationDirection::Maximize);
-        let x = p.add_integer_var(1.0, (0, 5));
-        let y = p.add_integer_var(1.0, (0, 5));
+        let x = p.add_integer_var(1.0, (0.0, 5.0));
+        let y = p.add_integer_var(1.0, (0.0, 5.0));
         p.add_sos1_constraint([(x, 1.0), (y, 2.0)]);
         let options = SolveOptions {
             presolve,
@@ -297,6 +297,16 @@ fn member_bound_at_infinite_threshold_is_refused() {
     let y = p.add_var(1.0, (0.0, 1.0));
     p.add_sos1_constraint([(x, 1.0), (y, 2.0)]);
     assert!(p.solve().is_ok());
+
+    // An integer member with an infinite bound is also refused.
+    let mut p = Problem::new(OptimizationDirection::Minimize);
+    let n = p.add_integer_var(1.0, (0.0, f64::INFINITY));
+    let y = p.add_integer_var(1.0, (0.0, 5.0));
+    p.add_sos1_constraint([(n, 1.0), (y, 2.0)]);
+    match p.solve() {
+        Err(Error::InvalidOperation(msg)) => assert!(msg.contains("needs finite bounds"), "{msg}"),
+        other => panic!("expected InvalidOperation, got {other:?}"),
+    }
 }
 
 /// `set_rhs` and `set_obj_coeff` post-solve edits keep SOS1 and SOS2 in force
@@ -360,9 +370,9 @@ fn set_rhs_and_set_obj_coeff_edits_preserve_sos() {
 fn presolve_locks_lower_bound_dual_fix_on_sos_members_only() {
     for presolve in [true, false] {
         let mut p = Problem::new(OptimizationDirection::Minimize);
-        let x = p.add_integer_var(1.0, (-5, 5));
-        let y = p.add_integer_var(1.0, (-5, 5));
-        let z = p.add_integer_var(1.0, (-5, 5));
+        let x = p.add_integer_var(1.0, (-5.0, 5.0));
+        let y = p.add_integer_var(1.0, (-5.0, 5.0));
+        let z = p.add_integer_var(1.0, (-5.0, 5.0));
         p.add_sos1_constraint([(x, 1.0), (y, 2.0)]);
         let options = SolveOptions {
             presolve,
@@ -448,9 +458,9 @@ fn check_sos_weight_validation_order_and_signed_zero_sos2() {
 #[test]
 fn fractional_integer_sos_members_and_solver_options() {
     let mut p = Problem::new(OptimizationDirection::Maximize);
-    let x = p.add_integer_var(3.0, (0, 5));
-    let y = p.add_integer_var(4.0, (0, 5));
-    let z = p.add_integer_var(2.0, (0, 5));
+    let x = p.add_integer_var(3.0, (0.0, 5.0));
+    let y = p.add_integer_var(4.0, (0.0, 5.0));
+    let z = p.add_integer_var(2.0, (0.0, 5.0));
     // Forces fractional root LP values on integer SOS members.
     p.add_constraint([(x, 2.0), (y, 2.0), (z, 2.0)], ComparisonOp::Le, 7.0);
     p.add_sos1_constraint([(x, 3.0), (y, 1.0), (z, 2.0)]);

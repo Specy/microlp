@@ -45,7 +45,7 @@ fn warm_start_out_of_bounds_hint_is_ignored() {
 fn warm_start_hint_beyond_the_engines_units_is_ignored() {
     let mut p = Problem::new(OptimizationDirection::Maximize);
     let x = p.add_var(1.0, (0.0, f64::INFINITY));
-    p.add_integer_var(1.0, (0, 3));
+    p.add_integer_var(1.0, (0.0, 3.0));
     p.add_constraint([(x, 1e300)], ComparisonOp::Le, 1e300);
     for presolve in [true, false] {
         let options = SolveOptions {
@@ -67,8 +67,8 @@ fn warm_start_hint_beyond_the_engines_units_is_ignored() {
 #[test]
 fn warm_start_hint_whose_completion_overflows_is_ignored() {
     let mut p = Problem::new(OptimizationDirection::Maximize);
-    let x = p.add_integer_var(1e300, (i32::MIN, i32::MAX));
-    let y = p.add_integer_var(1e300, (i32::MIN, i32::MAX));
+    let x = p.add_integer_var(1e300, (i32::MIN as f64, i32::MAX as f64));
+    let y = p.add_integer_var(1e300, (i32::MIN as f64, i32::MAX as f64));
     p.add_constraint([(x, 2.0), (y, 2.0)], ComparisonOp::Le, 7.0);
     p.add_constraint([(x, 1.0), (y, -1.0)], ComparisonOp::Le, 0.5);
     p.add_constraint([(y, 1.0)], ComparisonOp::Le, 10.0);
@@ -221,7 +221,7 @@ fn a_hint_completion_outside_the_models_bounds_is_not_adopted() {
     let mut p = Problem::new(OptimizationDirection::Minimize);
     let x = p.add_var(0.0, (0.0, 1.0));
     let w = p.add_var(1.0, (0.0, 1.0));
-    let z = p.add_integer_var(-1.0, (0, 1));
+    let z = p.add_integer_var(-1.0, (0.0, 1.0));
     let u = p.add_var(0.0, (0.0, 1.0));
     p.add_constraint(&[(x, 1.0), (w, -100.3), (z, -0.5)], ComparisonOp::Eq, 0.0);
     p.add_constraint(&[(z, 1.0), (u, 1.0)], ComparisonOp::Le, 0.7);

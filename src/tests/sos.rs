@@ -227,7 +227,7 @@ mod tests_sos {
     fn sos1_with_integer_variables_matches_enumeration() {
         let direction = OptimizationDirection::Maximize;
         let build = |p: &mut Problem| -> Vec<Variable> {
-            let n = p.add_integer_var(7.0, (0, 3));
+            let n = p.add_integer_var(7.0, (0.0, 3.0));
             let a = p.add_var(4.0, (0.0, 2.5));
             let b = p.add_var(5.0, (0.0, 2.5));
             let c = p.add_var(6.0, (0.0, 2.5));

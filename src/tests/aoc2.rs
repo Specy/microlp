@@ -31,7 +31,7 @@ mod tests_aoc2 {
         // Create integer variables for each button press count (non-negative integers)
         let mut press_counts = Vec::new();
         for _ in 0..buttons.len() {
-            press_counts.push(problem.add_integer_var(1.0, (0, i32::MAX)));
+            press_counts.push(problem.add_integer_var(1.0, (0.0, i32::MAX as f64)));
         }
 
         // Add constraints: for each target index, sum of press counts for buttons

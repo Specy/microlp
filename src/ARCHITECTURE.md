@@ -606,7 +606,8 @@ branching); a false acceptance would be a wrong answer.
   gain on the vertex, infinite where a range is. The margin covers the computed vertex
   against the exact one: each cost var's cost times its tolerance, and the round-off of the
   sums and of the rounding, at the most the cost terms add up to within their bounds (an
-  integer var's are `i32`); a step within the margin gives no lattice. A state rebuilt for
+  infinite bound makes it infinite, and there is no lattice); a step within the margin
+  gives no lattice. A state rebuilt for
   an edit or for unboundedness classification (zero objective) computes its own.
   - *What holds*: no exactly integral point of a pruned node, every integer var at an
     integer, every fixed var at its value, every row and bound met exactly, beats the
@@ -822,7 +823,7 @@ A limit is an outcome, never an `Error`. Solve failures use `Infeasible`, `Unbou
 
 ```rust
 let mut problem = Problem::new(OptimizationDirection::Minimize);
-let x = problem.add_integer_var(3.0, (0, 10));
+let x = problem.add_integer_var(3.0, (0.0, 10.0));
 let y = problem.add_var(4.0, (0.0, 10.0));
 problem.add_constraint(&[(x, 1.0), (y, 2.0)], ComparisonOp::Ge, 5.0);
 

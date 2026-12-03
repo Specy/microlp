@@ -67,8 +67,8 @@ fn milp_fix_and_unfix_var_roundtrip() {
 #[test]
 fn milp_fixing_a_continuous_var_with_a_cost_puts_the_objective_on_a_lattice() {
     let mut p = Problem::new(OptimizationDirection::Maximize);
-    let x = p.add_integer_var(1.0, (i32::MIN, i32::MAX));
-    let y = p.add_integer_var(1.0, (i32::MIN, i32::MAX));
+    let x = p.add_integer_var(1.0, (i32::MIN as f64, i32::MAX as f64));
+    let y = p.add_integer_var(1.0, (i32::MIN as f64, i32::MAX as f64));
     let w = p.add_var(-1.0, (0.0, 1.0));
     p.add_constraint(&[(x, 2.0), (y, 2.0)], ComparisonOp::Le, 7.0);
     p.add_constraint(&[(x, 1.0), (y, -1.0)], ComparisonOp::Le, 0.5);

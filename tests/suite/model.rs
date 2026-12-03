@@ -60,8 +60,17 @@ impl Builder {
     }
 
     pub fn integer(&mut self, obj_coeff: f64, min: i32, max: i32) -> Variable {
-        let v = self.problem.add_integer_var(obj_coeff, (min, max));
+        let v = self
+            .problem
+            .add_integer_var(obj_coeff, (f64::from(min), f64::from(max)));
         self.push_spec(v, obj_coeff, min as f64, max as f64, Domain::Integer);
+        v
+    }
+
+    /// An integer var with `f64` bounds, which may be infinite.
+    pub fn integer_f64(&mut self, obj_coeff: f64, min: f64, max: f64) -> Variable {
+        let v = self.problem.add_integer_var(obj_coeff, (min, max));
+        self.push_spec(v, obj_coeff, min, max, Domain::Integer);
         v
     }
 

@@ -198,7 +198,7 @@ fn invalid_integrality_tolerances_are_rejected() {
     // each invalid tolerance is being rejected.
     for int_tol in [-1.0, f64::NAN, 0.5, f64::INFINITY] {
         let mut p = Problem::new(OptimizationDirection::Minimize);
-        p.add_integer_var(1.0, (0, 1));
+        p.add_integer_var(1.0, (0.0, 1.0));
         let mut options = SolveOptions::default();
         options.int_tol = int_tol;
         options.node_limit = Some(1);
@@ -215,7 +215,7 @@ fn invalid_integrality_tolerances_are_rejected() {
 fn invalid_gap_and_expert_tolerances_are_rejected() {
     fn assert_invalid(field: &str, options: SolveOptions) {
         let mut p = Problem::new(OptimizationDirection::Minimize);
-        p.add_integer_var(1.0, (0, 1));
+        p.add_integer_var(1.0, (0.0, 1.0));
         let err = p.solve_with(options).unwrap_err();
         assert!(
             matches!(&err, Error::InvalidOptions(message) if message.contains(field)),
@@ -249,7 +249,7 @@ fn feasibility_tolerance_below_the_minimum_is_rejected() {
         let solve = |feasibility: f64| {
             let mut p = Problem::new(OptimizationDirection::Maximize);
             let x = if integer {
-                p.add_integer_var(1.0, (0, 10))
+                p.add_integer_var(1.0, (0.0, 10.0))
             } else {
                 p.add_var(1.0, (0.0, 10.0))
             };
@@ -279,7 +279,7 @@ fn a_time_limit_too_long_to_add_is_no_limit() {
         // max x + 2y, x + y <= 5.5, y <= 3: x = 2.5 for an LP, 2 for a MILP.
         let mut p = Problem::new(OptimizationDirection::Maximize);
         let x = if milp {
-            p.add_integer_var(1.0, (0, 10))
+            p.add_integer_var(1.0, (0.0, 10.0))
         } else {
             p.add_var(1.0, (0.0, 10.0))
         };
@@ -331,7 +331,7 @@ fn a_time_limit_too_long_to_add_is_no_limit() {
 
     // A plain resume reuses it: a MILP held at its root by a node limit.
     let mut p = Problem::new(OptimizationDirection::Maximize);
-    let x = p.add_integer_var(1.0, (0, 10));
+    let x = p.add_integer_var(1.0, (0.0, 10.0));
     let y = p.add_var(2.0, (0.0, 3.0));
     p.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Le, 5.5);
     let mut options = SolveOptions::default();

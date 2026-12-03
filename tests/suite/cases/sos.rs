@@ -218,7 +218,7 @@ fn mixed_model(seed: u64, kind: Kind) -> Model {
             let members: Vec<Variable> = gain.iter().map(|&g| p.add_var(g, (0.0, 4.0))).collect();
             let ks: Vec<Variable> = cost
                 .iter()
-                .map(|&c| p.add_integer_var(-c, (0, 2)))
+                .map(|&c| p.add_integer_var(-c, (0.0, 2.0)))
                 .collect();
             for (&m, &k) in members.iter().zip(&ks) {
                 p.add_constraint([(m, 1.0), (k, -2.0)], Le, 0.0);

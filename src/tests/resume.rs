@@ -363,7 +363,7 @@ mod tests_resume {
             let volume = rng.next_range(1, 71) as f64;
             let value = rng.next_range(1, 89) as f64;
             let upper = rng.next_range(3, 9) as i32;
-            let x = problem.add_integer_var(value, (0, upper));
+            let x = problem.add_integer_var(value, (0.0, upper as f64));
             vars.push(x);
             weight_terms.push((x, weight));
             volume_terms.push((x, volume));

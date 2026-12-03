@@ -1327,7 +1327,7 @@ mod regression_tests {
         let free = (f64::NEG_INFINITY, f64::INFINITY);
         let x0 = problem.add_var(-1.0, free);
         let x1 = problem.add_var(0.0, (1.0, f64::INFINITY));
-        let x2 = problem.add_integer_var(3.0, (-6, -1));
+        let x2 = problem.add_integer_var(3.0, (-6.0, -1.0));
         let x3 = problem.add_var(3.0, free);
         let x4 = problem.add_var(3.0, free);
         problem.add_constraint([(x0, 4.0), (x1, -1.0)], ComparisonOp::Le, 9.0);
@@ -1507,7 +1507,7 @@ mod regression_tests {
             let mut problem = crate::Problem::new(OptimizationDirection::Minimize);
             let x = problem.add_var(-2.1, (f64::NEG_INFINITY, 0.0));
             let y = problem.add_var(-1.7, (0.0, f64::INFINITY));
-            let w = problem.add_integer_var(-2.5, (0, 3));
+            let w = problem.add_integer_var(-2.5, (0.0, 3.0));
             problem.add_constraint([(x, -1.46), (y, -3.23), (w, 0.4)], ComparisonOp::Eq, 1.02);
             problem.add_constraint(
                 [(x, 9.636), (y, 21.317997527064456), (w, -2.64)],
@@ -4419,7 +4419,7 @@ mod regression_tests {
                 for presolve in [true, false] {
                     let mut problem = crate::Problem::new(OptimizationDirection::Minimize);
                     let g = if integer {
-                        problem.add_integer_var(-1.0, (0, 1))
+                        problem.add_integer_var(-1.0, (0.0, 1.0))
                     } else {
                         problem.add_var(-1.0, (0.0, 1.0))
                     };
@@ -5553,7 +5553,7 @@ mod regression_tests {
     fn forcing_rows_added_by_edits_are_presolved_again_and_solved() {
         let mut problem = crate::Problem::new(OptimizationDirection::Maximize);
         let x0 = problem.add_var(-1.0, (-(2.0f64.powi(-30)), 1.0));
-        let x1 = problem.add_integer_var(1.0, (83887, 83888));
+        let x1 = problem.add_integer_var(1.0, (83887.0, 83888.0));
         let solution = |outcome: Result<crate::SolveOutcome, Error>| {
             outcome
                 .expect("the solve must succeed")

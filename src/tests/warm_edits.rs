@@ -272,7 +272,7 @@ fn an_rhs_edit_can_make_the_problem_unbounded() {
     for (presolve, integer) in [(true, false), (false, false), (true, true), (false, true)] {
         let mut problem = Problem::new(OptimizationDirection::Maximize);
         let x = if integer {
-            problem.add_integer_var(1.0, (0, 10))
+            problem.add_integer_var(1.0, (0.0, 10.0))
         } else {
             problem.add_var(1.0, (0.0, 10.0))
         };
@@ -333,7 +333,7 @@ fn mip_edits_answer_as_a_cold_solve() {
                 .obj
                 .iter()
                 .zip(&lp.bounds)
-                .map(|(&c, &(lo, hi))| problem.add_integer_var(c, (lo as i32, hi as i32)))
+                .map(|(&c, &(lo, hi))| problem.add_integer_var(c, (lo, hi)))
                 .collect();
             let rows: Vec<_> = lp
                 .rows
