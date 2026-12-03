@@ -154,6 +154,22 @@ fn process_integral_candidate(
     }
 }
 
+/// The objective of the node LP the solver has just solved, which bounds the
+/// node's subtree. One that cannot be evaluated in `f64`, its terms (costs
+/// times values) or their sum overflowing, is an `InternalError`: it bounds
+/// nothing, and the search prunes and orders nodes by it.
+fn node_objective(state: &MipState) -> Result<f64, Error> {
+    let objective = state.solver.cur_obj_val;
+    if !objective.is_finite() {
+        return Err(Error::InternalError(
+            "the objective of a branch & bound node's LP solution cannot be evaluated in f64: \
+             its terms (costs times values) or their sum overflow"
+                .to_string(),
+        ));
+    }
+    Ok(objective)
+}
+
 /// Apply `node`'s bounds to the solver: reset each var in `applied` that the
 /// node has no entry for to its root bounds, then set every entry of the
 /// node, also one already in force, which drops any widening a previous
@@ -385,8 +401,8 @@ pub(super) fn solve_node_lp(state: &mut MipState) -> Result<NodeLp, Error> {
 
 /// Pop policy: keep diving (DFS) while the last processed node produced children;
 /// when a dive dies out, jump to the open node with the best (lowest) bound. Ties
-/// in `lp_bound` resolve to the first (lowest-index) such node in `open` — the
-/// scan uses strict `<`, so `best` only moves for a strictly smaller bound.
+/// in `lp_bound` resolve to the first (lowest-index) such node in `open`, which
+/// the open list's index gives without a pass over it (`OpenNodes::best`).
 /// Returns the node and the index it held, which `swap_remove` refills with the
 /// last node ([`put_back`] undoes the pop).
 pub(super) fn pop_node(state: &mut MipState) -> Option<(Node, usize)> {
@@ -396,13 +412,7 @@ pub(super) fn pop_node(state: &mut MipState) -> Option<(Node, usize)> {
     let at = if state.diving {
         state.open.len() - 1
     } else {
-        let mut best = 0;
-        for (i, n) in state.open.iter().enumerate() {
-            if n.lp_bound < state.open[best].lp_bound {
-                best = i;
-            }
-        }
-        best
+        state.open.best().expect("the open list is not empty")
     };
     Some((state.open.swap_remove(at), at))
 }
@@ -559,11 +569,12 @@ fn initialize_root(
         }
     }
 
+    let objective = node_objective(state)?;
     let root = Node {
         bound_changes: Vec::new(),
         basis: state.solver.snapshot_basis(),
-        lp_bound: state.solver.cur_obj_val,
-        lattice_bound: state.lattice_bound(state.solver.cur_obj_val),
+        lp_bound: objective,
+        lattice_bound: state.lattice_bound(objective),
         depth: 0,
         parent_id: 0,
         branch_var: None,
@@ -623,7 +634,7 @@ fn visit_node(state: &mut MipState, node: Node, domains: &[VarDomain]) -> Result
         }
     }
 
-    let objective = state.solver.cur_obj_val;
+    let objective = node_objective(state)?;
     if let Some(var) = node.branch_var {
         state.pseudocosts.record(
             var,

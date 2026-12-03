@@ -5,7 +5,7 @@
 //! Run it with:
 //!
 //! ```bash
-//! cargo run -p microlp-benchmark --release
+//! cargo run --manifest-path benchmark/Cargo.toml --release
 //! ```
 //!
 //! Architecture: the orchestrator process enumerates (instance × solver)
@@ -50,7 +50,7 @@ const USAGE: &str = "\
 microlp benchmark harness — writes BENCHMARK.md
 
 USAGE:
-  cargo run -p microlp-benchmark --release [--] [OPTIONS]
+  cargo run --manifest-path benchmark/Cargo.toml --release [--] [OPTIONS]
 
 OPTIONS:
   --time-limit <secs>   per-solver budget for every instance (default 300)
@@ -69,7 +69,7 @@ OPTIONS:
 
 Solvers are cargo features (highs, scip, clarabel — all on by default);
 pick a subset at runtime with --solvers, or at compile time with
-  cargo run -p microlp-benchmark --release --no-default-features --features highs
+  cargo run --manifest-path benchmark/Cargo.toml --release --no-default-features --features highs
 ";
 
 fn main() {

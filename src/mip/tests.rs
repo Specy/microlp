@@ -182,7 +182,7 @@ fn a_deep_search_stores_one_bound_change_per_var_in_each_node() {
         run.state.open.iter().any(|node| node.depth >= 100),
         "the search should branch each var again and again"
     );
-    for node in &run.state.open {
+    for node in run.state.open.iter() {
         let changes = &node.bound_changes;
         assert!(
             changes.len() <= 2,
@@ -796,6 +796,31 @@ fn valid_candidate_completes_unbounded_classification() {
     state.classifying_unbounded = true;
 
     assert_eq!(try_adopt_incumbent(&mut state), Err(Error::Unbounded));
+}
+
+/// A candidate whose objective cannot be evaluated in `f64` is an
+/// `InternalError` that says so: three binaries costing `1e308` each at
+/// `(1, 1, 1)`, whose terms are finite and whose sum is not.
+#[test]
+fn a_candidate_whose_objective_overflows_is_an_internal_error() {
+    let mut problem = Problem::new(OptimizationDirection::Maximize);
+    let b: Vec<_> = (0..3).map(|_| problem.add_binary_var(1e308)).collect();
+    problem.add_constraint([(b[0], 1.0), (b[1], 1.0)], ComparisonOp::Le, 2.0);
+    problem.add_constraint([(b[1], 1.0), (b[2], 1.0)], ComparisonOp::Le, 2.0);
+    for presolve in [true, false] {
+        let options = SolveOptions {
+            presolve,
+            ..SolveOptions::default()
+        };
+        let mut state = build_state(&problem, options).unwrap();
+        assert_eq!(state.solver.initial_solve().unwrap(), StopReason::Finished);
+        assert!(
+            matches!(try_adopt_incumbent(&mut state), Err(Error::InternalError(m))
+                if m.contains("the objective of an integral solution cannot be evaluated in \
+                    f64: its terms (costs times values) or their sum overflow")),
+            "presolve {presolve}"
+        );
+    }
 }
 
 #[test]

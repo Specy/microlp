@@ -150,7 +150,7 @@ fn header(md: &mut String, data: &RunData, kept: usize, trivial: usize) {
         "microlp measured against other open-source solvers on the {} LP/MILP \
          instances vendored for the [correctness suite](tests/suite/README.md) \
          (netlib LPs, MIPLIB 3 and MILPBench MILPs). Regenerate with:\n\n\
-         ```bash\ncargo run -p microlp-benchmark --release\n```\n\n",
+         ```bash\ncargo run --manifest-path benchmark/Cargo.toml --release\n```\n\n",
         kept + trivial,
     ));
     let gap_clause = if data.mip_gap == 0.0 {

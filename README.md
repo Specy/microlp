@@ -463,7 +463,7 @@ of this repository (the crates.io package does not include the benchmark data)
 with:
 
 ```bash
-cargo run -p microlp-benchmark --release
+cargo run --manifest-path benchmark/Cargo.toml --release
 ```
 
 The rival solvers set themselves up during the build so you must have a C++
@@ -478,7 +478,7 @@ toolchain, CMake and libclang:
 
 A solver you cannot build can be left out, e.g.
 ```bash
-cargo run -p microlp-benchmark --release --no-default-features --features highs,clarabel
+cargo run --manifest-path benchmark/Cargo.toml --release --no-default-features --features highs,clarabel
 ```
 
 ## License
