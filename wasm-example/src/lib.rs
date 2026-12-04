@@ -53,8 +53,8 @@ pub fn solve_lp() -> Vec<f64> {
 #[wasm_bindgen]
 pub fn solve_milp() -> Vec<f64> {
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x = p.add_integer_var(2.0, (0, 8));
-    let y = p.add_integer_var(3.0, (0, 8));
+    let x = p.add_integer_var(2.0, (0.0, 8.0));
+    let y = p.add_integer_var(3.0, (0.0, 8.0));
     p.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Ge, 10.0);
     p.set_time_limit(Duration::from_secs(10));
 

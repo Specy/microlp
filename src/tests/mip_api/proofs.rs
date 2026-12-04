@@ -59,7 +59,7 @@ fn rounded_node_candidate_does_not_bypass_its_subtree_proof() {
 #[test]
 fn milp_infeasible_is_an_error() {
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x = p.add_integer_var(1.0, (0, 10));
+    let x = p.add_integer_var(1.0, (0.0, 10.0));
     p.add_constraint(&[(x, 2.0)], ComparisonOp::Eq, 1.0);
     assert_eq!(p.solve().unwrap_err(), Error::Infeasible);
 }
@@ -69,7 +69,7 @@ fn unbounded_relaxation_does_not_mask_integer_infeasibility() {
     // The relaxation is unbounded through y, but x is forced to 0.5 and
     // has an integer domain, so the actual MILP has no feasible point.
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x = p.add_integer_var(0.0, (0, 1));
+    let x = p.add_integer_var(0.0, (0.0, 1.0));
     let _y = p.add_var(-1.0, (0.0, f64::INFINITY));
     p.add_constraint(&[(x, 1.0)], ComparisonOp::Eq, 0.5);
     assert_eq!(p.solve().unwrap_err(), Error::Infeasible);
@@ -78,7 +78,7 @@ fn unbounded_relaxation_does_not_mask_integer_infeasibility() {
 #[test]
 fn unbounded_relaxation_classification_resumes_after_root_interrupt() {
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x = p.add_integer_var(0.0, (0, 1));
+    let x = p.add_integer_var(0.0, (0.0, 1.0));
     let _y = p.add_var(-1.0, (0.0, f64::INFINITY));
     p.add_constraint(&[(x, 1.0)], ComparisonOp::Eq, 0.5);
     let mut options = SolveOptions::default();
@@ -101,7 +101,7 @@ fn unbounded_relaxation_classification_resumes_after_root_interrupt() {
 #[test]
 fn interrupted_unbounded_classification_hides_the_working_point() {
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x = p.add_integer_var(7.0, (0, 1));
+    let x = p.add_integer_var(7.0, (0.0, 1.0));
     let _y = p.add_var(-1.0, (0.0, f64::INFINITY));
     p.add_constraint(&[(x, 1.0)], ComparisonOp::Eq, 0.5);
 

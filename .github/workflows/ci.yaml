@@ -31,7 +31,7 @@ jobs:
       - name: Cache Rust
         uses: actions/cache@v4
         with:
-          key: ${{ runner.os }}-nightly-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'benchmark/Cargo.toml') }}
+          key: ${{ runner.os }}-nightly-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           path: |
             ~/.cargo/bin/
             ~/.cargo/registry/index/
@@ -66,7 +66,7 @@ jobs:
       - name: Cache Rust
         uses: actions/cache@v4
         with:
-          key: ${{ runner.os }}-stable-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'benchmark/Cargo.toml') }}
+          key: ${{ runner.os }}-stable-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           path: |
             ~/.cargo/bin/
             ~/.cargo/registry/index/
@@ -170,10 +170,13 @@ jobs:
         with:
           node-version: 20
 
+      # A pinned version: for `latest` the action asks the GitHub API without
+      # a token, and when that request is rate limited it installs v0.9.1,
+      # whose wasm-opt cannot parse what current Rust emits.
       - name: Install wasm-pack
         uses: jetli/wasm-pack-action@v0.4.0
         with:
-          version: latest
+          version: v0.15.1
 
       # Runtime guard: build the example to wasm and actually solve an LP and a
       # MILP under Node. Each solve sets a time limit, so this exercises the
@@ -205,8 +208,6 @@ jobs:
       - name: Verify tag matches crate version
         run: |
           tagged="${GITHUB_REF_NAME#v}"
-          # Select by name: this is a workspace, and `--no-deps` also lists the
-          # benchmark crate, in no guaranteed order.
           manifest="$(cargo metadata --format-version 1 --no-deps \
             | jq -r '.packages[] | select(.name == "microlp") | .version')"
           if [[ "$tagged" != "$manifest" ]]; then

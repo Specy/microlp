@@ -422,7 +422,7 @@ fn an_edit_numbers_its_row_after_the_problems() {
 fn a_mip_has_no_duals() {
     let mut problem = Problem::new(OptimizationDirection::Maximize);
     let x = problem.add_var(1.0, (0.0, 2.5));
-    let n = problem.add_integer_var(2.0, (0, 10));
+    let n = problem.add_integer_var(2.0, (0.0, 10.0));
     let c = problem.add_constraint(&[(x, 1.0), (n, 1.0)], ComparisonOp::Le, 7.5);
     let solution = problem.solve().unwrap().into_solution().unwrap();
     assert_eq!(solution.dual(c), None);

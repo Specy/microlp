@@ -58,8 +58,9 @@ pub struct SolveOptions {
     pub mip_gap: f64,
     /// Integrality tolerance for accepting integer and boolean values.
     /// Reported values are within this distance of an integer, but need not
-    /// equal it. Values such as `0.9999999` are normal. A variable fixed at an
-    /// integer by its bounds, the solve, or an edit has that exact value.
+    /// equal it. Values such as `0.9999999` are normal. An integer or boolean
+    /// variable fixed at an integer by its bounds, the solve, or an edit has
+    /// that exact value.
     /// Round values when you need exact integers.
     /// [`crate::Solution::var_domain`] identifies integer and boolean
     /// variables and explains why rounding can violate constraints. Keep a
@@ -81,14 +82,16 @@ pub struct SolveOptions {
     /// Must be finite and in the half-open range `[0, 0.5)`.
     pub int_tol: f64,
     /// Optional starting assignment for a problem with integer or boolean
-    /// variables. You may supply values for some or all variables. A usable
-    /// hint provides an incumbent, the best solution found so far, to improve
-    /// on. Finite hints outside variable bounds, excluded by constraints, or
-    /// otherwise unusable may be ignored.
+    /// variables or special ordered sets. You may supply values for some or
+    /// all variables. A usable hint provides an incumbent, the best solution
+    /// found so far, to improve on. Finite hints outside variable bounds,
+    /// excluded by constraints or special ordered sets, or otherwise unusable
+    /// may be ignored.
     ///
     /// A NaN or infinite value, or a variable index absent from the problem,
     /// returns [`Error::InvalidOperation`]. A problem with only real
-    /// variables validates the hint the same way but does not use it.
+    /// variables and no special ordered sets validates the hint the same way
+    /// but does not use it.
     /// Default `None`.
     pub warm_start: Option<Vec<(Variable, f64)>>,
     /// Simplify the problem before solving. This makes most solves faster.
@@ -112,9 +115,11 @@ pub struct SolveOptions {
     /// example when enumerating solutions within an objective cutoff by
     /// adding constraints and solving again. You can also disable it to
     /// investigate a result. It takes effect only with
-    /// [`SolveOptions::presolve`] on and integer or boolean variables.
-    /// Supplying any [`SolveOptions::warm_start`] hint disables it, so that
-    /// it cannot exclude a usable hint. Default `true`.
+    /// [`SolveOptions::presolve`] on and integer or boolean variables. Members
+    /// of special ordered sets are never dual-fixed, while other integer
+    /// variables in the same model still are. Supplying any
+    /// [`SolveOptions::warm_start`] hint disables it, so that it cannot
+    /// exclude a usable hint. Default `true`.
     pub dual_fixing: bool,
     /// Numeric tolerances used by the solve. Defaults suit most problems.
     /// Read each field's conditions before changing it.
@@ -214,7 +219,9 @@ const MIN_FEASIBILITY_TOLERANCE: f64 = 1e-10;
 #[non_exhaustive]
 pub struct Tolerances {
     /// Absolute permitted violation of a variable bound or constraint. It is
-    /// not relative to the magnitude of the bound or constraint.
+    /// not relative to the magnitude of the bound or constraint. It is also
+    /// the tolerance within which a member of a special ordered set counts as
+    /// zero (the bound contract at `[0, 0]`).
     /// Every returned solution is checked against the problem as written.
     /// The permitted violation is this tolerance or the round-off of
     /// evaluating the bound or constraint in `f64`, whichever is larger.
@@ -225,9 +232,10 @@ pub struct Tolerances {
     ///
     /// [`Error::Infeasible`] means no assignment satisfies the constraints
     /// and bounds within this tolerance while every integer variable is at
-    /// an integer within its bounds and every fixed variable is at its fixed
-    /// value. A problem that is feasible only because round-off lets a
-    /// constraint pass is reported infeasible. See
+    /// an integer within its bounds, every fixed variable is at its fixed
+    /// value, and every special ordered set holds with its zeroed members at
+    /// zero within their bounds. A problem that is feasible only because
+    /// round-off lets a constraint pass is reported infeasible. See
     /// [`SolveOptions::int_tol`] for the distinction between the integer model
     /// and slightly nonintegral returned values.
     ///
@@ -270,7 +278,7 @@ impl Default for Tolerances {
 #[non_exhaustive]
 pub struct Stats {
     /// Branch & bound nodes solved. This is `0` for problems with only real
-    /// variables.
+    /// variables and no special ordered sets.
     pub nodes_solved: u64,
     /// Total LP iterations across the whole solve, including the initial LP
     /// solve.

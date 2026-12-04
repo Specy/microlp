@@ -9,8 +9,8 @@ fn int_2var_problem() -> Problem {
     // minimize 3a + 4b s.t. a + 2b >= 5, 3a + b >= 4; a,b integer in [0,10].
     // LP relaxation: a=0.6, b=2.2, obj 10.6. Integer optimum: a=1, b=2, obj 11.
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let a = p.add_integer_var(3.0, (0, 10));
-    let b = p.add_integer_var(4.0, (0, 10));
+    let a = p.add_integer_var(3.0, (0.0, 10.0));
+    let b = p.add_integer_var(4.0, (0.0, 10.0));
     p.add_constraint(&[(a, 1.0), (b, 2.0)], ComparisonOp::Ge, 5.0);
     p.add_constraint(&[(a, 3.0), (b, 1.0)], ComparisonOp::Ge, 4.0);
     p
@@ -60,7 +60,7 @@ fn driver_binary_knapsack_maximize() {
 fn driver_no_integer_point_is_infeasible() {
     // 2x == 1 with x integer in [0,10]: LP-feasible (x=0.5), integer-infeasible.
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x = p.add_integer_var(1.0, (0, 10));
+    let x = p.add_integer_var(1.0, (0.0, 10.0));
     p.add_constraint(&[(x, 2.0)], ComparisonOp::Eq, 1.0);
     assert_eq!(
         run(&p, SolveOptions::default()).unwrap_err(),
@@ -76,7 +76,7 @@ fn driver_exact_node_exhaustion_reports_infeasible_not_interrupted() {
     // node_limit=2 exhausts it. At the exact exhaustion count, the empty-open
     // check precedes the node-limit check and must report Infeasible.
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x = p.add_integer_var(1.0, (0, 10));
+    let x = p.add_integer_var(1.0, (0.0, 10.0));
     p.add_constraint(&[(x, 2.0)], ComparisonOp::Eq, 1.0);
     let mut options = SolveOptions::default();
     options.node_limit = Some(2);
@@ -140,8 +140,8 @@ fn open_children_have_branch_metadata() {
 /// along a face the integer bounds leave open, and the optimum is `3 cost`.
 fn deep_two_var_problem(cost: f64) -> Problem {
     let mut p = Problem::new(OptimizationDirection::Maximize);
-    let x = p.add_integer_var(cost, (i32::MIN, i32::MAX));
-    let y = p.add_integer_var(cost, (i32::MIN, i32::MAX));
+    let x = p.add_integer_var(cost, (i32::MIN as f64, i32::MAX as f64));
+    let y = p.add_integer_var(cost, (i32::MIN as f64, i32::MAX as f64));
     p.add_constraint(&[(x, 2.0), (y, 2.0)], ComparisonOp::Le, 7.0);
     p.add_constraint(&[(x, 1.0), (y, -1.0)], ComparisonOp::Le, 0.5);
     p
@@ -182,7 +182,7 @@ fn a_deep_search_stores_one_bound_change_per_var_in_each_node() {
         run.state.open.iter().any(|node| node.depth >= 100),
         "the search should branch each var again and again"
     );
-    for node in &run.state.open {
+    for node in run.state.open.iter() {
         let changes = &node.bound_changes;
         assert!(
             changes.len() <= 2,
@@ -246,8 +246,8 @@ fn a_bound_short_of_the_next_whole_value_cannot_beat_the_incumbent() {
 #[test]
 fn the_lattice_step_is_the_greatest_common_divisor_of_the_costs() {
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x = p.add_integer_var(-2.0, (i32::MIN, i32::MAX));
-    let y = p.add_integer_var(-4.0, (i32::MIN, i32::MAX));
+    let x = p.add_integer_var(-2.0, (i32::MIN as f64, i32::MAX as f64));
+    let y = p.add_integer_var(-4.0, (i32::MIN as f64, i32::MAX as f64));
     p.add_constraint(&[(x, 2.0), (y, 4.0)], ComparisonOp::Le, 7.0);
     p.add_constraint(&[(x, 1.0), (y, -1.0)], ComparisonOp::Le, 0.5);
     assert_proves(&p, &[true, false], None, -6.0, 5);
@@ -273,7 +273,7 @@ fn a_fixed_continuous_var_with_a_cost_offsets_the_lattice() {
 #[test]
 fn a_var_presolve_fixes_joins_the_offset_of_the_lattice() {
     let mut p = deep_two_var_problem(1.0);
-    let z = p.add_integer_var(0.5, (0, 3));
+    let z = p.add_integer_var(0.5, (0.0, 3.0));
     p.add_constraint(&[(z, 1.0)], ComparisonOp::Ge, 3.0);
     let options = |presolve| SolveOptions {
         presolve,
@@ -304,9 +304,9 @@ fn a_var_presolve_fixes_joins_the_offset_of_the_lattice() {
 #[test]
 fn the_dual_tolerance_over_a_wide_range_does_not_prune_the_optimum() {
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let a = p.add_integer_var(3.0, (0, 1_000_000_000));
-    let b = p.add_integer_var(-3.0, (i32::MIN, i32::MAX));
-    let c = p.add_integer_var(-2.0, (0, 1_000_000_000));
+    let a = p.add_integer_var(3.0, (0.0, 1_000_000_000.0));
+    let b = p.add_integer_var(-3.0, (i32::MIN as f64, i32::MAX as f64));
+    let c = p.add_integer_var(-2.0, (0.0, 1_000_000_000.0));
     p.add_constraint(&[(a, -2.0), (b, 2.0), (c, 1.0)], ComparisonOp::Eq, -17.0);
     p.add_constraint(
         &[
@@ -320,15 +320,15 @@ fn the_dual_tolerance_over_a_wide_range_does_not_prune_the_optimum() {
     assert_proves(&p, &[true, false], None, 20.0, 20);
 
     let mut p = Problem::new(OptimizationDirection::Maximize);
-    let x = p.add_integer_var(2.0, (i32::MIN, i32::MAX));
-    let y = p.add_integer_var(-1.0, (0, 1_000_000_000));
+    let x = p.add_integer_var(2.0, (i32::MIN as f64, i32::MAX as f64));
+    let y = p.add_integer_var(-1.0, (0.0, 1_000_000_000.0));
     p.add_constraint(&[(x, -2.0), (y, 1.00000000006)], ComparisonOp::Ge, -2.99);
     assert_proves(&p, &[true, false], None, 3.0, 20);
 
     let mut p = Problem::new(OptimizationDirection::Maximize);
-    let x = p.add_integer_var(-2.0, (0, i32::MAX));
-    let y = p.add_integer_var(-2.0, (i32::MIN, i32::MAX));
-    let z = p.add_integer_var(3.0, (0, 1_000_000_000));
+    let x = p.add_integer_var(-2.0, (0.0, i32::MAX as f64));
+    let y = p.add_integer_var(-2.0, (i32::MIN as f64, i32::MAX as f64));
+    let z = p.add_integer_var(3.0, (0.0, 1_000_000_000.0));
     p.add_constraint(
         &[(x, 1.000000000004), (y, -2.00000000008), (z, 3.0)],
         ComparisonOp::Le,
@@ -345,8 +345,8 @@ fn the_dual_tolerance_over_a_wide_range_does_not_prune_the_optimum() {
 #[test]
 fn a_cost_tiny_beside_the_others_leaves_the_bounds_finite() {
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x = p.add_integer_var(1.0, (0, 100_000_000));
-    let y = p.add_integer_var(2f64.powi(-1000), (0, 10));
+    let x = p.add_integer_var(1.0, (0.0, 100_000_000.0));
+    let y = p.add_integer_var(2f64.powi(-1000), (0.0, 10.0));
     p.add_constraint(&[(x, 1.0)], ComparisonOp::Ge, 20000000.5);
     let hint = vec![(x, 3e7), (y, 0.0)];
     assert_proves(&p, &[true, false], Some(hint), 20000001.0, 5);
@@ -507,10 +507,10 @@ fn a_node_put_back_leaves_the_open_list_as_before_its_pop() {
 /// the same bound, and the optimum `-3` is reached at more than one point.
 fn tied_children_problem() -> Problem {
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x0 = p.add_integer_var(-1.0, (-3, 1));
-    let x1 = p.add_integer_var(-6.0, (-3, 2));
-    let x2 = p.add_integer_var(-1.0, (-1, 2));
-    let x3 = p.add_integer_var(8.0, (1, 2));
+    let x0 = p.add_integer_var(-1.0, (-3.0, 1.0));
+    let x1 = p.add_integer_var(-6.0, (-3.0, 2.0));
+    let x2 = p.add_integer_var(-1.0, (-1.0, 2.0));
+    let x3 = p.add_integer_var(8.0, (1.0, 2.0));
     p.add_constraint(
         [(x0, 2e6), (x1, 2e6), (x2, 1e6), (x3, 6e6)],
         ComparisonOp::Le,
@@ -731,7 +731,7 @@ fn incumbent_feasible_row_tolerance_is_absolute_not_relative_to_rhs() {
 fn incumbent_feasible_takes_a_bound_from_2_pow_52_as_infinite() {
     let mut p = Problem::new(OptimizationDirection::Maximize);
     let x = p.add_var(1.0, (0.0, 2.0f64.powi(53)));
-    let n = p.add_integer_var(0.0, (0, 1));
+    let n = p.add_integer_var(0.0, (0.0, 1.0));
     p.add_constraint(&[(x, 1.0)], ComparisonOp::Le, 1e16);
     let fixed = BTreeMap::new();
     let tolerances = Tolerances::default();
@@ -749,7 +749,7 @@ fn incumbent_feasible_takes_a_bound_from_2_pow_52_as_infinite() {
 #[test]
 fn candidate_validation_rejects_non_finite_and_malformed_values() {
     let mut problem = Problem::new(OptimizationDirection::Minimize);
-    problem.add_integer_var(1.0, (0, 10));
+    problem.add_integer_var(1.0, (0.0, 10.0));
     let fixed = BTreeMap::new();
     let tolerances = Tolerances::default();
 
@@ -790,7 +790,7 @@ fn candidate_validation_rejects_non_finite_and_malformed_values() {
 #[test]
 fn valid_candidate_completes_unbounded_classification() {
     let mut problem = Problem::new(OptimizationDirection::Minimize);
-    problem.add_integer_var(1.0, (0, 10));
+    problem.add_integer_var(1.0, (0.0, 10.0));
     let mut state = build_state(&problem, SolveOptions::default()).unwrap();
     assert_eq!(state.solver.initial_solve().unwrap(), StopReason::Finished);
     state.classifying_unbounded = true;
@@ -798,10 +798,35 @@ fn valid_candidate_completes_unbounded_classification() {
     assert_eq!(try_adopt_incumbent(&mut state), Err(Error::Unbounded));
 }
 
+/// A candidate whose objective cannot be evaluated in `f64` is an
+/// `InternalError` that says so: three binaries costing `1e308` each at
+/// `(1, 1, 1)`, whose terms are finite and whose sum is not.
+#[test]
+fn a_candidate_whose_objective_overflows_is_an_internal_error() {
+    let mut problem = Problem::new(OptimizationDirection::Maximize);
+    let b: Vec<_> = (0..3).map(|_| problem.add_binary_var(1e308)).collect();
+    problem.add_constraint([(b[0], 1.0), (b[1], 1.0)], ComparisonOp::Le, 2.0);
+    problem.add_constraint([(b[1], 1.0), (b[2], 1.0)], ComparisonOp::Le, 2.0);
+    for presolve in [true, false] {
+        let options = SolveOptions {
+            presolve,
+            ..SolveOptions::default()
+        };
+        let mut state = build_state(&problem, options).unwrap();
+        assert_eq!(state.solver.initial_solve().unwrap(), StopReason::Finished);
+        assert!(
+            matches!(try_adopt_incumbent(&mut state), Err(Error::InternalError(m))
+                if m.contains("the objective of a candidate solution cannot be evaluated in \
+                    f64: its terms (costs times values) or their sum overflow")),
+            "presolve {presolve}"
+        );
+    }
+}
+
 #[test]
 fn warm_start_restores_bounds_before_unbounded_verdict() {
     let mut problem = Problem::new(OptimizationDirection::Minimize);
-    let x = problem.add_integer_var(0.0, (0, 10));
+    let x = problem.add_integer_var(0.0, (0.0, 10.0));
     // The hint is injected below the options plumbing that disables
     // dual fixing for a warm start; presolve would otherwise pin the
     // cost-free, row-free x at 0 and the hint would fail its bounds.
@@ -1043,7 +1068,7 @@ fn warm_start_re_solves_a_root_basis_its_restore_repairs() {
 #[test]
 fn incumbent_feasible_is_not_excluded_by_a_row_with_an_infinite_right_hand_side() {
     let mut p = Problem::new(OptimizationDirection::Maximize);
-    let x = p.add_integer_var(1.0, (0, 10));
+    let x = p.add_integer_var(1.0, (0.0, 10.0));
     p.add_constraint(&[(x, 1.0)], ComparisonOp::Le, 5.0);
     p.add_constraint(&[(x, 1.0)], ComparisonOp::Le, f64::INFINITY);
     let fixed = BTreeMap::new();
@@ -1061,7 +1086,7 @@ fn incumbent_feasible_is_not_excluded_by_a_row_with_an_infinite_right_hand_side(
 #[test]
 fn incumbent_feasible_decides_integrality_with_int_tol() {
     let mut p = Problem::new(OptimizationDirection::Minimize);
-    let x = p.add_integer_var(1.0, (0, 10));
+    let x = p.add_integer_var(1.0, (0.0, 10.0));
     let y = p.add_var(0.0, (0.0, 10.0));
     p.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Le, 2.00005);
     let fixed = BTreeMap::new();
@@ -1122,9 +1147,9 @@ fn an_unbounded_node_lp_is_solved_again_from_the_slack_basis() {
 #[test]
 fn dual_fixing_off_keeps_the_range_of_a_var_only_optimality_fixes() {
     let mut problem = Problem::new(OptimizationDirection::Minimize);
-    let a = problem.add_integer_var(3.0, (0, 10));
-    let b = problem.add_integer_var(4.0, (0, 10));
-    let pen = problem.add_integer_var(5.0, (0, 8));
+    let a = problem.add_integer_var(3.0, (0.0, 10.0));
+    let b = problem.add_integer_var(4.0, (0.0, 10.0));
+    let pen = problem.add_integer_var(5.0, (0.0, 8.0));
     problem.add_constraint([(a, 1.0), (b, 2.0)], ComparisonOp::Ge, 5.0);
     problem.add_constraint([(a, 3.0), (b, 1.0)], ComparisonOp::Ge, 4.0);
     problem.add_constraint([(pen, 1.0), (a, 1.0)], ComparisonOp::Le, 50.0);
@@ -1176,8 +1201,8 @@ fn dual_fixing_off_keeps_the_range_of_a_var_only_optimality_fixes() {
 #[test]
 fn dual_fixing_off_keeps_a_tied_alternative_optimum() {
     let mut problem = Problem::new(OptimizationDirection::Minimize);
-    let x = problem.add_integer_var(1.0, (0, 10));
-    let y = problem.add_integer_var(0.0, (0, 10));
+    let x = problem.add_integer_var(1.0, (0.0, 10.0));
+    let y = problem.add_integer_var(0.0, (0.0, 10.0));
     problem.add_constraint([(x, 1.0)], ComparisonOp::Ge, 2.0);
     problem.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Le, 5.0);
 

@@ -387,7 +387,12 @@ pub(crate) fn structural_tol(
     if integer && min == max {
         return BoundTols::uniform(0.0);
     }
-    let base = feasibility / scale;
+    let mut base = feasibility / scale;
+    // If `feasibility / scale` rounds up as a subnormal, step down so
+    // `base * scale` never exceeds `feasibility` in user units.
+    while base > 0.0 && base * scale > feasibility {
+        base = base.next_down();
+    }
     BoundTols {
         lo: bound_tolerance(base, min),
         hi: bound_tolerance(base, max),
@@ -456,4 +461,21 @@ pub(crate) const LU_STABLE_THRESHOLD: f64 = 0.5;
 #[cfg(test)]
 pub(crate) fn float_eq(a: f64, b: f64) -> bool {
     (a - b).abs() < EPS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structural_tol_subnormal_never_exceeds_feasibility() {
+        for (feasibility, exp) in [(1e-8, 999), (1e-8, 1000), (1e-9, 995), (1e-10, 990)] {
+            let scale = 2.0_f64.powi(exp);
+            let tol = structural_tol(scale, 0.0, 0.0, feasibility, false);
+            assert!(
+                tol.lo * scale <= feasibility && tol.hi * scale <= feasibility,
+                "feasibility={feasibility:e} exp={exp}: tol={tol:?}"
+            );
+        }
+    }
 }

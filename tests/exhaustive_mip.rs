@@ -169,7 +169,12 @@ fn build_problem(
 ) -> (Problem, Vec<Variable>, SolveOptions) {
     let mut problem = Problem::new(OptimizationDirection::Minimize);
     let vars: Vec<_> = (0..case.n)
-        .map(|v| problem.add_integer_var(case.objective[v] as f64, (case.lo[v], case.hi[v])))
+        .map(|v| {
+            problem.add_integer_var(
+                case.objective[v] as f64,
+                (f64::from(case.lo[v]), f64::from(case.hi[v])),
+            )
+        })
         .collect();
     for row in &case.rows {
         problem.add_constraint(
@@ -324,7 +329,12 @@ fn mixed_objective_reach(case: &MixedCase) -> f64 {
 fn build_mixed_problem(case: &MixedCase) -> (Problem, Vec<Variable>) {
     let mut problem = Problem::new(OptimizationDirection::Minimize);
     let mut vars: Vec<_> = (0..case.n_int)
-        .map(|v| problem.add_integer_var(f64::from(case.objective[v]), (case.lo[v], case.hi[v])))
+        .map(|v| {
+            problem.add_integer_var(
+                f64::from(case.objective[v]),
+                (f64::from(case.lo[v]), f64::from(case.hi[v])),
+            )
+        })
         .collect();
     vars.push(problem.add_var(
         f64::from(case.objective[case.n_int]),
@@ -472,7 +482,7 @@ fn build_lattice_problem(case: &Case, step: f64, maximize: bool) -> (Problem, Ve
         .map(|v| {
             problem.add_integer_var(
                 f64::from(case.objective[v]) * step,
-                (case.lo[v], case.hi[v]),
+                (f64::from(case.lo[v]), f64::from(case.hi[v])),
             )
         })
         .collect();

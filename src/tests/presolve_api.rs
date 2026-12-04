@@ -79,7 +79,7 @@ mod tests_presolve_api {
         let build = |milp: bool| {
             let mut p = Problem::new(OptimizationDirection::Maximize);
             if milp {
-                p.add_integer_var(0.0, (0, 0));
+                p.add_integer_var(0.0, (0.0, 0.0));
             }
             let x1 = p.add_var(0.0, (-8388610.0, 0.0));
             let _x2 = p.add_var(0.0, (0.0, 0.0));
@@ -158,7 +158,7 @@ mod tests_presolve_api {
         init();
         let mut p = Problem::new(OptimizationDirection::Maximize);
         // Integer x with an LP-loose row 2x <= 7 (x <= 3.5 -> x <= 3).
-        let x = p.add_integer_var(1.0, (0, 100));
+        let x = p.add_integer_var(1.0, (0.0, 100.0));
         let y = p.add_var(0.5, (0.0, 10.0));
         p.add_constraint(&[(x, 2.0)], ComparisonOp::Le, 7.0);
         p.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Le, 12.0);
@@ -193,11 +193,11 @@ mod tests_presolve_api {
                 p.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Ge, 2.0);
             }),
             ("an integer equality with no integer", |p| {
-                let x = p.add_integer_var(1.0, (0, 5));
+                let x = p.add_integer_var(1.0, (0.0, 5.0));
                 p.add_constraint(&[(x, 2.0)], ComparisonOp::Eq, 3.0);
             }),
             ("an integer range with no integer", |p| {
-                let x = p.add_integer_var(1.0, (0, 5));
+                let x = p.add_integer_var(1.0, (0.0, 5.0));
                 p.add_constraint(&[(x, 1.0)], ComparisonOp::Ge, 1.2);
                 p.add_constraint(&[(x, 1.0)], ComparisonOp::Le, 1.8);
             }),
@@ -206,7 +206,7 @@ mod tests_presolve_api {
             for milp in [false, true] {
                 let mut p = Problem::new(OptimizationDirection::Minimize);
                 if milp {
-                    p.add_integer_var(1.0, (0, 1));
+                    p.add_integer_var(1.0, (0.0, 1.0));
                 }
                 build(&mut p);
                 let (with, without) = solve_both(&p);
@@ -232,8 +232,8 @@ mod tests_presolve_api {
         for milp in [false, true] {
             let mut p = Problem::new(OptimizationDirection::Minimize);
             let (x, y, r) = if milp {
-                let x = p.add_integer_var(1.0, (0, i32::MAX));
-                (x, p.add_integer_var(1.0, (0, i32::MAX)), 1.0)
+                let x = p.add_integer_var(1.0, (0.0, i32::MAX as f64));
+                (x, p.add_integer_var(1.0, (0.0, i32::MAX as f64)), 1.0)
             } else {
                 let x = p.add_var(1.0, (0.0, f64::INFINITY));
                 (x, p.add_var(1.0, (0.0, f64::INFINITY)), 0.1)
@@ -523,9 +523,9 @@ mod tests_presolve_api {
         let mut p = Problem::new(OptimizationDirection::Minimize);
         // Penalty vars that only appear in <=-rows with positive coeffs:
         // dual-fixable to their lower bounds.
-        let a = p.add_integer_var(3.0, (0, 10));
-        let b = p.add_integer_var(4.0, (0, 10));
-        let pen = p.add_integer_var(5.0, (0, 8)); // only in a <=-row: fix at 0
+        let a = p.add_integer_var(3.0, (0.0, 10.0));
+        let b = p.add_integer_var(4.0, (0.0, 10.0));
+        let pen = p.add_integer_var(5.0, (0.0, 8.0)); // only in a <=-row: fix at 0
         p.add_constraint(&[(a, 1.0), (b, 2.0)], ComparisonOp::Ge, 5.0);
         p.add_constraint(&[(a, 3.0), (b, 1.0)], ComparisonOp::Ge, 4.0);
         p.add_constraint(&[(pen, 1.0), (a, 1.0)], ComparisonOp::Le, 50.0);
@@ -614,9 +614,9 @@ mod tests_presolve_api {
     fn milp_substitution_chain() {
         init();
         let mut p = Problem::new(OptimizationDirection::Minimize);
-        let x = p.add_integer_var(1.0, (0, 100));
-        let y = p.add_integer_var(1.0, (0, 100));
-        let z = p.add_integer_var(1.0, (0, 100));
+        let x = p.add_integer_var(1.0, (0.0, 100.0));
+        let y = p.add_integer_var(1.0, (0.0, 100.0));
+        let z = p.add_integer_var(1.0, (0.0, 100.0));
         p.add_constraint(&[(x, 1.0)], ComparisonOp::Eq, 7.0);
         p.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Eq, 12.0);
         p.add_constraint(&[(y, 1.0), (z, 1.0)], ComparisonOp::Ge, 9.0);
@@ -633,8 +633,8 @@ mod tests_presolve_api {
     fn milp_maximize_negative_coeffs() {
         init();
         let mut p = Problem::new(OptimizationDirection::Maximize);
-        let x = p.add_integer_var(-2.0, (-5, 5));
-        let y = p.add_integer_var(3.0, (-5, 5));
+        let x = p.add_integer_var(-2.0, (-5.0, 5.0));
+        let y = p.add_integer_var(3.0, (-5.0, 5.0));
         p.add_constraint(&[(x, -1.0), (y, 2.0)], ComparisonOp::Le, 7.0);
         p.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Ge, -3.0);
         let sol = assert_same_objective(&p);
@@ -655,8 +655,8 @@ mod tests_presolve_api {
         init();
         for op in [ComparisonOp::Le, ComparisonOp::Eq] {
             let mut p = Problem::new(OptimizationDirection::Maximize);
-            let x = p.add_integer_var(1.0, (i32::MIN, 10));
-            let y = p.add_integer_var(0.0, (1, 5));
+            let x = p.add_integer_var(1.0, (i32::MIN as f64, 10.0));
+            let y = p.add_integer_var(0.0, (1.0, 5.0));
             p.add_constraint(&[(x, 1.0), (y, 0.4)], op, 3.4);
             let sol = assert_same_objective(&p);
             assert_eq!(sol.objective(), 3.0, "{op:?}");
@@ -732,8 +732,8 @@ mod tests_presolve_api {
     fn integer_rounding_keeps_points_the_guard_accepts() {
         init();
         let mut p = Problem::new(OptimizationDirection::Minimize);
-        let x = p.add_integer_var(1.0, (0, 10));
-        let y = p.add_integer_var(1.0, (0, 10));
+        let x = p.add_integer_var(1.0, (0.0, 10.0));
+        let y = p.add_integer_var(1.0, (0.0, 10.0));
         p.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Eq, 4.0 + 6e-8);
         let sol = assert_same_objective(&p);
         let int_tol = SolveOptions::default().int_tol;
@@ -782,7 +782,7 @@ mod tests_presolve_api {
     fn a_row_an_integer_fixing_leaves_with_a_continuous_var_stays_a_row() {
         init();
         let mut p = Problem::new(OptimizationDirection::Maximize);
-        let x0 = p.add_integer_var(0.0, (0, 1));
+        let x0 = p.add_integer_var(0.0, (0.0, 1.0));
         let below_a_third = f64::from_bits((1.0f64 / 3.0).to_bits() - 1);
         let x1 = p.add_var(-1.0, (below_a_third, 1.0));
         p.add_constraint([(x0, 1.0), (x1, 3.0)], ComparisonOp::Eq, 1.0);

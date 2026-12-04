@@ -52,7 +52,8 @@ impl Constraint {
     }
 }
 
-/// A weighted sum of variables used as a constraint's left-hand side.
+/// A weighted sum of variables used as a constraint's left-hand side, or a
+/// list of `(variable, weight)` pairs for a special ordered set.
 #[derive(Clone, Debug)]
 pub struct LinearExpr {
     pub(crate) vars: Vec<usize>,
@@ -71,8 +72,10 @@ impl LinearExpr {
     /// Adds the term `coeff * var` to the expression.
     ///
     /// Add terms in any order, but include each variable only once. If
-    /// [`Problem::add_constraint`](crate::Problem::add_constraint) receives
-    /// an expression with repeated variables, it panics.
+    /// [`Problem::add_constraint`](crate::Problem::add_constraint),
+    /// [`Problem::add_sos1_constraint`](crate::Problem::add_sos1_constraint),
+    /// or [`Problem::add_sos2_constraint`](crate::Problem::add_sos2_constraint)
+    /// receives an expression with repeated variables, it panics.
     /// [`Solution::add_constraint`](crate::Solution::add_constraint) returns
     /// [`Error::InvalidOperation`](crate::Error::InvalidOperation) instead.
     pub fn add(&mut self, var: Variable, coeff: f64) {

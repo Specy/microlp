@@ -28,3 +28,14 @@ mod duals;
 
 #[cfg(test)]
 mod warm_edits;
+
+#[cfg(test)]
+mod integer_bounds;
+
+mod sos;
+
+#[cfg(test)]
+mod sos_port;
+
+#[cfg(test)]
+mod sos_losses;

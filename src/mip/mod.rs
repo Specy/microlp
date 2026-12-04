@@ -16,6 +16,7 @@ pub(crate) mod node;
 mod options;
 pub(crate) mod params;
 mod search;
+pub(crate) mod sos;
 mod state;
 
 pub use options::{
@@ -35,9 +36,19 @@ fn build_state(problem: &Problem, options: SolveOptions) -> Result<MipState, Err
     // Presolve what the search solves; `state.base` stays the user's problem,
     // so post-solve edits keep composing against it. The presolved bounds
     // become the root bounds. Dual fixing can exclude a feasible point, so a
-    // warm-start hint disables it, as does `SolveOptions::dual_fixing`.
+    // warm-start hint disables it, as does `SolveOptions::dual_fixing`. It
+    // reads only the rows, which do not hold a special ordered set: an
+    // integer member nothing in the rows stops would be fixed at a nonzero
+    // bound, two in one SOS1 contradicting it. So every member is locked in
+    // both directions, and dual fixing leaves it alone; the other vars keep
+    // it, since fixing a non-member cannot break a set.
+    let set_members: Vec<usize> = problem
+        .sos
+        .iter()
+        .flat_map(|set| set.members.iter().copied())
+        .collect();
     let presolved = if options.presolve {
-        crate::presolve::reduced_model(crate::presolve::presolve(
+        crate::presolve::reduced_model(crate::presolve::presolve_with_locks(
             &problem.obj_coeffs,
             &problem.var_mins,
             &problem.var_maxs,
@@ -47,6 +58,7 @@ fn build_state(problem: &Problem, options: SolveOptions) -> Result<MipState, Err
             options.tolerances.feasibility,
             options.int_tol,
             options.dual_fixing && options.warm_start.is_none(),
+            &set_members,
         ))?
     } else {
         None
@@ -94,7 +106,7 @@ fn build_state(problem: &Problem, options: SolveOptions) -> Result<MipState, Err
         solver,
         root_bounds,
         applied: Vec::new(),
-        open: Vec::new(),
+        open: node::OpenNodes::default(),
         diving: false,
         incumbent: None,
         node_seq: 0,
@@ -211,10 +223,11 @@ pub(crate) fn incumbent_feasible(
             .map_or((base.var_mins[v], base.var_maxs[v]), |&value| {
                 (value, value)
             })
-    }) && base.constraints.iter().all(|(coeffs, op, rhs)| {
-        crate::solver::row_violation(coeffs, *op, *rhs, |v| values[v], tolerances.feasibility)
-            .is_none()
-    })
+    }) && sos::values_satisfy(&base.sos, values, feasibility)
+        && base.constraints.iter().all(|(coeffs, op, rhs)| {
+            crate::solver::row_violation(coeffs, *op, *rhs, |v| values[v], tolerances.feasibility)
+                .is_none()
+        })
 }
 
 /// After a user edit: drop the open tree, carry the incumbent as a warm-start
@@ -285,11 +298,7 @@ pub(crate) fn global_bound_internal(state: &MipState) -> Option<f64> {
     if !state.root_solved {
         return None;
     }
-    let open_min = state
-        .open
-        .iter()
-        .map(|n| n.lp_bound)
-        .fold(f64::INFINITY, f64::min);
+    let open_min = state.open.min_bound().unwrap_or(f64::INFINITY);
     match (&state.incumbent, state.open.is_empty()) {
         (Some(inc), true) => Some(inc.objective), // proof complete
         (Some(inc), false) => Some(open_min.min(inc.objective)),

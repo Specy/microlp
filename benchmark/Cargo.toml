@@ -37,3 +37,9 @@ highs = ["dep:highs"]
 # ~20-line copy of the SCIP arm in src/contenders.rs (good_lp/coin_cbc).
 clarabel = ["dep:good_lp", "good_lp/clarabel"]
 scip = ["dep:good_lp", "good_lp/scip", "good_lp/scip_bundled", "dep:scip-sys"]
+
+# Standalone crate: deliberately NOT a member of the microlp workspace, so its
+# rival-solver dependencies (SCIP, Clarabel, good_lp, and their build scripts)
+# never enter microlp's root Cargo.lock. Run it with:
+# `cargo run --manifest-path benchmark/Cargo.toml --release`
+[workspace]

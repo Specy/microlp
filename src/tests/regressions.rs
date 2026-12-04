@@ -242,7 +242,7 @@ pub(crate) mod regression_tests {
             let y = problem.add_var(1.0, (0.0, 10.0));
             let z = problem.add_var(-2.0, (f64::NEG_INFINITY, f64::INFINITY));
             if milp {
-                let n = problem.add_integer_var(0.0, (0, 1));
+                let n = problem.add_integer_var(0.0, (0.0, 1.0));
                 problem.add_constraint([(n, 1.0)], ComparisonOp::Le, 1.0);
             }
             problem.add_constraint([(x, 1.0), (y, 2.0), (z, -1.0)], ComparisonOp::Le, 7.0);
@@ -328,7 +328,7 @@ pub(crate) mod regression_tests {
                     let x = problem.add_var(sign, (lo, hi));
                     let y = problem.add_var(1.0, (0.0, 10.0));
                     if milp {
-                        let n = problem.add_integer_var(0.0, (0, 1));
+                        let n = problem.add_integer_var(0.0, (0.0, 1.0));
                         problem.add_constraint([(n, 1.0)], ComparisonOp::Le, 1.0);
                     }
                     problem.add_constraint([(x, sign), (y, 1.0)], ComparisonOp::Ge, 1.0);
@@ -381,7 +381,7 @@ pub(crate) mod regression_tests {
     fn huge_bounds_stay_infinite_across_a_basis_reload() {
         for presolve in [true, false] {
             let mut problem = Problem::new(OptimizationDirection::Minimize);
-            let n = problem.add_integer_var(1.0, (0, 10));
+            let n = problem.add_integer_var(1.0, (0.0, 10.0));
             let x = problem.add_var(0.0, (-f64::MAX, f64::MAX));
             let z = problem.add_var(0.0, (-f64::MAX, f64::MAX));
             problem.add_constraint([(n, 1.0)], ComparisonOp::Ge, 1.5);
@@ -418,7 +418,7 @@ pub(crate) mod regression_tests {
                 let mut problem = Problem::new(OptimizationDirection::Maximize);
                 let x = problem.add_var(1.0, (0.0, 5e15));
                 if milp {
-                    let n = problem.add_integer_var(0.0, (0, 1));
+                    let n = problem.add_integer_var(0.0, (0.0, 1.0));
                     problem.add_constraint([(n, 1.0)], ComparisonOp::Le, 1.0);
                 }
                 problem.add_constraint([(x, 1.0)], ComparisonOp::Le, 1e16);
@@ -458,7 +458,7 @@ pub(crate) mod regression_tests {
             for max in [(1i64 << k), (1i64 << k) + 1, (1i64 << k) + 2] {
                 let max = max as i32;
                 let mut problem = Problem::new(OptimizationDirection::Maximize);
-                let x = problem.add_integer_var(1.0, (0, max));
+                let x = problem.add_integer_var(1.0, (0.0, max as f64));
                 let y = problem.add_var(0.0, (0.0, 1.0));
                 problem.add_constraint([(x, 3.0), (y, 2.0)], ComparisonOp::Eq, 5.0);
 
@@ -508,7 +508,7 @@ pub(crate) mod regression_tests {
         let x1 = problem.add_var(-1.0, (-1.0, 0.0));
         let x2 = problem.add_var(0.0, (0.0, 1.0));
         if integer_var {
-            problem.add_integer_var(0.0, (0, 0));
+            problem.add_integer_var(0.0, (0.0, 0.0));
         }
         if first_eq {
             problem.add_constraint([(x2, 8.510167104926385)], ComparisonOp::Eq, 0.0);
@@ -712,7 +712,7 @@ pub(crate) mod regression_tests {
             let x0 = problem.add_var(0.2, (0.3, 5.3));
             let x1 = problem.add_var(1.3, (-2.0, 0.0));
             if milp {
-                problem.add_integer_var(0.0, (0, 1));
+                problem.add_integer_var(0.0, (0.0, 1.0));
             }
             problem.add_constraint([(x0, 0.7), (x1, 0.3)], ComparisonOp::Le, 0.21);
             let solution = problem.solve().unwrap().into_solution().unwrap();
@@ -772,7 +772,7 @@ pub(crate) mod regression_tests {
                     let mut problem = Problem::new(OptimizationDirection::Minimize);
                     let x = problem.add_var(-1.0, (0.0, 1.0));
                     if milp {
-                        let z = problem.add_integer_var(1.0, (0, 3));
+                        let z = problem.add_integer_var(1.0, (0.0, 3.0));
                         problem.add_constraint([(z, 1.0)], ComparisonOp::Ge, 1.0);
                     }
                     problem.add_constraint([(x, coeff)], ComparisonOp::Eq, rhs);
@@ -851,7 +851,7 @@ pub(crate) mod regression_tests {
     fn fix_var_on_an_integer_var_respects_its_domain() {
         for presolve in [true, false] {
             let mut problem = Problem::new(OptimizationDirection::Maximize);
-            let x = problem.add_integer_var(1.0, (0, 10));
+            let x = problem.add_integer_var(1.0, (0.0, 10.0));
             let y = problem.add_var(1.0, (0.0, 1.0));
             problem.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Le, 5.5);
             let options = crate::SolveOptions {
@@ -885,7 +885,7 @@ pub(crate) mod regression_tests {
     fn fix_var_decides_integrality_with_int_tol() {
         for (int_tol, accepted) in [(1e-4, true), (1e-6, false)] {
             let mut problem = Problem::new(OptimizationDirection::Maximize);
-            let x = problem.add_integer_var(1.0, (0, 10));
+            let x = problem.add_integer_var(1.0, (0.0, 10.0));
             let y = problem.add_var(1.0, (0.0, 1.0));
             problem.add_constraint([(x, 1.0), (y, 1.0)], ComparisonOp::Le, 5.5);
             let options = crate::SolveOptions {
@@ -1313,17 +1313,17 @@ pub(crate) mod regression_tests {
     #[test]
     fn a_facility_milp_whose_node_proof_meets_a_multipliers_noise_solves() {
         let mut problem = Problem::new(OptimizationDirection::Minimize);
-        let x0 = problem.add_integer_var(28.0, (0, 1));
-        let x1 = problem.add_integer_var(5.0, (0, 1));
-        let x2 = problem.add_integer_var(37.0, (0, 1));
+        let x0 = problem.add_integer_var(28.0, (0.0, 1.0));
+        let x1 = problem.add_integer_var(5.0, (0.0, 1.0));
+        let x2 = problem.add_integer_var(37.0, (0.0, 1.0));
         let x3 = problem.add_var(7.0, (0.0, 40.0));
         let x4 = problem.add_var(6.0, (0.0, 40.0));
         let x5 = problem.add_var(5.0, (0.0, 40.0));
-        let x6 = problem.add_integer_var(8.0, (0, 40));
+        let x6 = problem.add_integer_var(8.0, (0.0, 40.0));
         let x7 = problem.add_var(9.0, (0.0, f64::INFINITY));
         let x8 = problem.add_var(8.0, (0.0, 40.0));
         let x9 = problem.add_var(4.0, (0.0, f64::INFINITY));
-        let x10 = problem.add_integer_var(6.0, (12, 12));
+        let x10 = problem.add_integer_var(6.0, (12.0, 12.0));
         let x11 = problem.add_var(8.0, (0.0, f64::INFINITY));
         problem.add_constraint([(x3, 1.0), (x6, 1.0), (x9, 1.0)], ComparisonOp::Eq, 25.0);
         problem.add_constraint([(x4, 1.0), (x7, 1.0), (x10, 1.0)], ComparisonOp::Eq, 15.0);
@@ -1609,9 +1609,9 @@ pub(crate) mod regression_tests {
     fn a_rewrite_whose_bound_overflows_keeps_the_row_as_written() {
         let mut problem = Problem::new(OptimizationDirection::Minimize);
         let y = problem.add_binary_var(-1.0);
-        let z1 = problem.add_integer_var(0.0, (0, 5));
-        let z2 = problem.add_integer_var(0.0, (0, 5));
-        let z3 = problem.add_integer_var(0.0, (i32::MIN, 0));
+        let z1 = problem.add_integer_var(0.0, (0.0, 5.0));
+        let z2 = problem.add_integer_var(0.0, (0.0, 5.0));
+        let z3 = problem.add_integer_var(0.0, (i32::MIN as f64, 0.0));
         let a = 1.3e308 / 2147483648.0;
         problem.add_constraint([(y, 5e307), (z3, a)], ComparisonOp::Le, 1e307);
         problem.add_constraint([(z2, 1.0), (z1, -1.0)], ComparisonOp::Ge, -1.0);
@@ -1635,43 +1635,78 @@ pub(crate) mod regression_tests {
         }
     }
 
-    /// `max 1e300 x + 1e300 y` s.t. `2x + 2y <= 7` and `x - y <= 0.5`, `x`
-    /// and `y` integers over the `i32` range. The search's integral point
-    /// `(-2147483644, 2147483647)` has the objective `3e300`, but its terms,
-    /// some `2e309`, overflow `f64`, and their sum is not a number. An
-    /// `InternalError` that says so, where the guard's rejection of the point
-    /// read as a failed validation with nothing to branch on. Three binaries
-    /// costing `1e308` each reach `(1, 1, 1)`, whose terms are finite and
-    /// whose sum is not.
+    /// A node LP whose objective cannot be evaluated in `f64`, its terms
+    /// (costs times values) or their sum overflowing, bounds nothing: an
+    /// `InternalError` that says so, where the search pruned and ordered its
+    /// nodes by it.
+    /// - `max 1e300 x + 1e300 y` s.t. `2x + 2y <= 7` and `x - y <= 0.5`, `x`
+    ///   and `y` integers over the `i32` range. The root LP ends at
+    ///   `(-2147483643.5, 2147483647)`, whose objective is `3.5e300`, but its
+    ///   terms, some `2e309`, overflow `f64`, and their sum is not a number.
+    /// - Three binaries costing `1e308` each. The root LP ends at
+    ///   `(1, 1, 1)`, whose terms are finite and whose sum is not.
+    /// - `max 5e306 (-x + 7y + 2z)` s.t. `-2x + 3y + 2z >= -13.5`,
+    ///   `-3x + 2z >= 5.5` and `x - 3y - z >= 13`, integers `x` in
+    ///   `[-3, 0]`, `y` in `[-6, -5]` and `z` in `[-6, 5]`. The optimum is
+    ///   `-1.6e308` at `(0, -6, 5)`; the answer was `-1.65e308` at
+    ///   `(-2, -5, 0)`, as optimal.
+    /// - `max 5e306 (11x - 13y + 5z)` s.t. `-3x + 3y - z >= 2`,
+    ///   `x - 3y + 3z <= -6.5` and `-2y + 2z <= -1.5`, integers `x` in
+    ///   `[-1, 2]`, `y` in `[-2, 3]` and `z` in `[-5, -2]`. The root LP's
+    ///   objective is finite and a later node's is not. The optimum is
+    ///   `-5e307` at `(-1, -2, -5)`; the answer was `-6e307` at
+    ///   `(0, -1, -5)`, as optimal.
     #[test]
-    fn an_integral_point_whose_objective_overflows_is_an_internal_error() {
+    fn a_node_whose_objective_overflows_is_an_internal_error() {
         let mut terms = Problem::new(OptimizationDirection::Maximize);
-        let x = terms.add_integer_var(1e300, (i32::MIN, i32::MAX));
-        let y = terms.add_integer_var(1e300, (i32::MIN, i32::MAX));
+        let x = terms.add_integer_var(1e300, (i32::MIN as f64, i32::MAX as f64));
+        let y = terms.add_integer_var(1e300, (i32::MIN as f64, i32::MAX as f64));
         terms.add_constraint([(x, 2.0), (y, 2.0)], ComparisonOp::Le, 7.0);
         terms.add_constraint([(x, 1.0), (y, -1.0)], ComparisonOp::Le, 0.5);
         let mut sum = Problem::new(OptimizationDirection::Maximize);
         let b: Vec<_> = (0..3).map(|_| sum.add_binary_var(1e308)).collect();
         sum.add_constraint([(b[0], 1.0), (b[1], 1.0)], ComparisonOp::Le, 2.0);
         sum.add_constraint([(b[1], 1.0), (b[2], 1.0)], ComparisonOp::Le, 2.0);
-        for (problem, presolve) in [(&terms, true), (&terms, false), (&sum, true), (&sum, false)] {
-            let options = crate::SolveOptions {
-                presolve,
-                ..crate::SolveOptions::default()
-            };
-            let got = problem.solve_with(options);
-            assert!(
-                matches!(&got, Err(crate::Error::InternalError(m))
-                    if m.contains("the objective of an integral solution cannot be evaluated \
-                        in f64: its terms (costs times values) or their sum overflow")),
-                "presolve {presolve}: {:?}",
-                got.map(|_| "solved")
-            );
+        let mut at_the_root = Problem::new(OptimizationDirection::Maximize);
+        let x = at_the_root.add_integer_var(-5e306, (-3.0, 0.0));
+        let y = at_the_root.add_integer_var(3.5e307, (-6.0, -5.0));
+        let z = at_the_root.add_integer_var(1e307, (-6.0, 5.0));
+        at_the_root.add_constraint([(x, -2.0), (y, 3.0), (z, 2.0)], ComparisonOp::Ge, -13.5);
+        at_the_root.add_constraint([(x, -3.0), (z, 2.0)], ComparisonOp::Ge, 5.5);
+        at_the_root.add_constraint([(x, 1.0), (y, -3.0), (z, -1.0)], ComparisonOp::Ge, 13.0);
+        let mut below_the_root = Problem::new(OptimizationDirection::Maximize);
+        let x = below_the_root.add_integer_var(5.5e307, (-1.0, 2.0));
+        let y = below_the_root.add_integer_var(-6.5e307, (-2.0, 3.0));
+        let z = below_the_root.add_integer_var(2.5e307, (-5.0, -2.0));
+        below_the_root.add_constraint([(x, -3.0), (y, 3.0), (z, -1.0)], ComparisonOp::Ge, 2.0);
+        below_the_root.add_constraint([(x, 1.0), (y, -3.0), (z, 3.0)], ComparisonOp::Le, -6.5);
+        below_the_root.add_constraint([(y, -2.0), (z, 2.0)], ComparisonOp::Le, -1.5);
+        let problems = [
+            ("terms", &terms),
+            ("sum", &sum),
+            ("at the root", &at_the_root),
+            ("below the root", &below_the_root),
+        ];
+        for (name, problem) in problems {
+            for presolve in [true, false] {
+                let options = crate::SolveOptions {
+                    presolve,
+                    ..crate::SolveOptions::default()
+                };
+                let got = problem.solve_with(options);
+                assert!(
+                    matches!(&got, Err(crate::Error::InternalError(m))
+                        if m.contains("the objective of a branch & bound node's LP solution \
+                            cannot be evaluated in f64: its terms (costs times values) or their \
+                            sum overflow")),
+                    "{name}, presolve {presolve}: {:?}",
+                    got.map(|outcome| outcome.solution().map(|s| s.objective()))
+                );
+            }
         }
     }
 
-    /// The LP of
-    /// [`an_integral_point_whose_objective_overflows_is_an_internal_error`]
+    /// The LP of [`a_node_whose_objective_overflows_is_an_internal_error`]
     /// over reals ends at `(-2147483643.5, 2147483647)`, whose objective is
     /// `3.5e300` but whose terms overflow `f64`, their sum not a number; the
     /// optimum of `max 1e308 x + 1e308 y` s.t. `x + y <= 15` over `[0, 10]`,

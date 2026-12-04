@@ -41,16 +41,16 @@ jobs:
       - name: Cache Rust
         uses: actions/cache@v4
         with:
-          key: ${{ runner.os }}-benchmark-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'benchmark/Cargo.toml') }}
+          key: ${{ runner.os }}-benchmark-${{ hashFiles('Cargo.toml', 'benchmark/Cargo.toml') }}
           restore-keys: ${{ runner.os }}-benchmark-
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            target/
+            benchmark/target/
 
       - name: Build
-        run: cargo build --locked -p microlp-benchmark --release
+        run: cargo build --manifest-path benchmark/Cargo.toml --release
 
       # The inputs reach the shell as environment variables rather than being
       # pasted into the command text, so a value like `1; curl ...` stays an
@@ -61,7 +61,7 @@ jobs:
           MIP_GAP: ${{ inputs.mip_gap }}
         run: |
           set -o pipefail
-          cargo run --locked -p microlp-benchmark --release -- \
+          cargo run --manifest-path benchmark/Cargo.toml --release -- \
             --time-limit "$TIME_LIMIT" \
             --mip-gap "$MIP_GAP" \
             --out BENCHMARK.md 2>&1 | tee benchmark-progress.log

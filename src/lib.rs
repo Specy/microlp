@@ -13,14 +13,17 @@ Use microlp directly, or write models at a higher level with the
 
 * Pure Rust. Runs on WebAssembly.
 * Real, integer, and boolean variables.
+* Special ordered sets of type 1 and 2 ([`Problem::add_sos1_constraint`],
+  [`Problem::add_sos2_constraint`]), such as piecewise-linear functions that
+  need not be convex.
 * Time limits and MIP gap, with the possibility to edit and resume a solve.
 * Warm starts from a known solution.
 * Dual values (shadow prices) and reduced costs for linear programs.
 * Handles problems with hundreds of thousands of variables and constraints.
 
-Problems with integer or boolean variables are solved with branch & bound. A
-solve on a hard or ill-conditioned problem can still return
-[`Error::InternalError`] instead of a solution.
+Problems with integer or boolean variables, or special ordered sets, are
+solved with branch & bound. A solve on a hard or ill-conditioned problem can
+still return [`Error::InternalError`] instead of a solution.
 
 # Example
 
@@ -31,7 +34,7 @@ use microlp::{ComparisonOp, OptimizationDirection, Problem};
 // variable with 0 <= y <= 3.
 let mut problem = Problem::new(OptimizationDirection::Maximize);
 let x = problem.add_var(1.0, (0.0, f64::INFINITY));
-let y = problem.add_integer_var(2.0, (0, 3));
+let y = problem.add_integer_var(2.0, (0.0, 3.0));
 
 // Subject to x + y <= 4 and 2x + y >= 2.
 problem.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Le, 4.0);
@@ -55,8 +58,9 @@ that is larger. Otherwise, the solve returns an error:
 
 * [`Error::Infeasible`]: the problem has no solution. No assignment meets every
   constraint and bound within the feasibility tolerance while every integer
-  variable takes a whole number. See [`Error::Infeasible`] for the exact
-  conditions.
+  variable takes a whole number and every special ordered set holds with its
+  zeroed members at zero within their bounds. See [`Error::Infeasible`] for the
+  exact conditions.
 * [`Error::Unbounded`]: the objective can improve forever.
 * [`Error::InternalError`]: a numerical failure the solver could not recover
   from. It returns this rather than an answer it could not verify.
@@ -115,17 +119,20 @@ When a solve call returns successfully:
 [`Solution::var_value`] reports the value computed by the solver. An integer
 or boolean variable's value is within [`SolveOptions::int_tol`] of an integer,
 but is not necessarily equal to one. Values such as `0.9999999` are normal.
-A variable fixed at an integer has that exact value. Round the value when you
-need an exact integer. [`Solution::var_domain`] identifies integer and boolean
-variables. Rounded values need not meet the constraints. For example, under
-`x <= 1e7 * y`, a `y` of `1e-6` allows `x` up to 10, but rounding `y` to zero
-forbids that value of `x`.
+An integer or boolean variable fixed at an integer has that exact value. A zero
+member of a special ordered set lies within [`Tolerances::feasibility`] of zero
+and is reported as computed. Round the value when you need an exact integer.
+[`Solution::var_domain`] identifies integer and boolean variables. Rounded
+values need not meet the constraints. For example, under `x <= 1e7 * y`, a `y`
+of `1e-6` allows `x` up to 10, but rounding `y` to zero forbids that value of
+`x`.
 
-For a problem without integer or boolean variables, [`Solution::dual`] returns
-a constraint's dual value, also called its shadow price. Pass the [`Constraint`]
-handle returned by [`Problem::add_constraint`]. The dual value is the rate at
-which the optimal objective changes as the constraint's right-hand side
-increases. [`Solution::reduced_cost`] returns a variable's reduced cost.
+For a problem without integer or boolean variables or special ordered sets,
+[`Solution::dual`] returns a constraint's dual value, also called its shadow
+price. Pass the [`Constraint`] handle returned by [`Problem::add_constraint`].
+The dual value is the rate at which the optimal objective changes as the
+constraint's right-hand side increases. [`Solution::reduced_cost`] returns a
+variable's reduced cost.
 
 # Known limitations
 
@@ -148,7 +155,7 @@ such as one bus angle, to remove the shared shift.
 If an objective coefficient times its variable value, or the sum of those
 terms, overflows `f64`, the solve returns [`Error::InternalError`]. This can
 happen even when the exact objective is representable. See the
-[known numerical cases](https://github.com/Specy/microlp/blob/v0.8.0/src/ARCHITECTURE.md#79-known-limitations).
+[known numerical cases](https://github.com/Specy/microlp/blob/v0.9.0/src/ARCHITECTURE.md#79-known-limitations).
 
 # Time limits, resuming, and editing
 
@@ -165,8 +172,9 @@ changes a variable's objective coefficient. [`Solution::fix_var`] fixes a
 variable to a value, and [`Solution::unfix_var`] releases a previous fix. Each
 edit consumes the solution even if it returns an error, and returns a new
 [`SolveOutcome`] on success. Clone the solution first if you need to keep it.
-For LPs, edits continue from the preceding solve and are usually much faster
-than starting over.
+For problems without integer or boolean variables or special ordered sets,
+edits continue from the preceding solve and are usually much faster than
+starting over.
 
 Edits return the same errors as solving. [`Error::Infeasible`] means the
 changed problem has no solution. [`Error::Unbounded`] means its objective can

@@ -26,15 +26,18 @@ microlp requires Rust 1.88 or later.
 
 * Pure Rust. Runs on WebAssembly.
 * Real, integer and boolean variables.
+* Special ordered sets of type 1 and 2, for example for piecewise-linear
+  functions that are not convex.
 * Time limits and MIP gaps. You can edit a solved problem and resume an
   interrupted solve.
 * Warm starts from a known solution.
 * Dual values (shadow prices) and reduced costs for linear programs.
 * Handles problems with hundreds of thousands of variables and constraints.
 
-Problems with integer or boolean variables are solved with branch & bound. On
-hard or ill-conditioned problems, a solve can fail with `Error::InternalError`
-instead of returning an answer. Please report bugs and contribute code.
+Problems with integer or boolean variables, or special ordered sets, are
+solved with branch & bound. On hard or ill-conditioned problems, a solve can
+fail with `Error::InternalError` instead of returning an answer. Please report
+bugs and contribute code.
 
 ## Basic usage
 
@@ -45,7 +48,7 @@ use microlp::{Problem, OptimizationDirection, ComparisonOp};
 // with 0 <= y <= 3.
 let mut problem = Problem::new(OptimizationDirection::Maximize);
 let x = problem.add_var(1.0, (0.0, f64::INFINITY));
-let y = problem.add_integer_var(2.0, (0, 3));
+let y = problem.add_integer_var(2.0, (0.0, 3.0));
 
 // Subject to x + y <= 4 and 2x + y >= 2.
 problem.add_constraint(&[(x, 1.0), (y, 1.0)], ComparisonOp::Le, 4.0);
@@ -66,25 +69,36 @@ constraints. Each variable has an objective coefficient and bounds. Its
 `Variable` handle lets you refer to it later. A handle belongs to the problem
 that created it, so use it only with that problem and its solutions.
 
-If a handle's index is absent from the problem, accessors and
-`Problem::add_constraint` panic. `Solution::add_constraint` and a solve with
-that index in its warm-start hint return `Error::InvalidOperation`.
+If a handle's index is absent from the problem, accessors,
+`Problem::add_constraint`, `Problem::add_sos1_constraint`, and
+`Problem::add_sos2_constraint` panic. `Solution::add_constraint` and a solve
+with that index in its warm-start hint return `Error::InvalidOperation`.
 
 ```rust
 use microlp::{ComparisonOp, LinearExpr, OptimizationDirection, Problem};
 
 let mut problem = Problem::new(OptimizationDirection::Minimize);
 
-let x = problem.add_var(1.5, (0.0, f64::INFINITY)); // real, x >= 0
-let y = problem.add_integer_var(1.0, (-10, 10));    // integer, -10 <= y <= 10
-let z = problem.add_binary_var(2.0);                // boolean: 0 or 1
+let x = problem.add_var(1.5, (0.0, f64::INFINITY));         // real, x >= 0
+let y = problem.add_integer_var(1.0, (-10.0, 10.0));        // integer, -10 <= y <= 10
+let z = problem.add_binary_var(2.0);                        // boolean: 0 or 1
+let n = problem.add_integer_var(0.5, (0.0, f64::INFINITY)); // integer, n >= 0
 ```
+
+An integer variable's bounds are tightened inward to whole numbers:
+`(-32.3, 50.5)` means `-32 <= y <= 50`. A bound within `1e-6` of a whole number
+(or `1e-14` of its size, for a large bound) is taken as that number, so a
+computed bound like `3.0000000000000004` stays `3`. A range with no whole
+number in it, such as `(0.4, 0.6)`, is infeasible. `i32::MAX as f64` is a
+finite bound like any other; use `f64::INFINITY` for no bound.
 
 A bound with magnitude 2^52 (about 4.5e15) or more on its side of infinity is
 treated as infinite. An upper bound of `f64::MAX` or `i64::MAX` therefore means
 there is no upper bound. When `min >= max`, microlp keeps the
 bounds as given, so a variable fixed at such a value stays fixed and an empty
-range stays infeasible. microlp uses a constraint's right-hand side as given,
+range stays infeasible. For an integer variable, these rules apply to the
+bounds after they are tightened to whole numbers. microlp uses a constraint's
+right-hand side as given,
 even when its magnitude is that large. You can express a bound such as
 `x <= 5e15` as a constraint.
 
@@ -108,6 +122,11 @@ problem.add_constraint(lhs, ComparisonOp::Eq, 0.0);
 constraint's dual value from a solution (see [Duals](#duals)). Like a
 `Variable`, the handle belongs to the problem that created it.
 
+`add_sos1_constraint` and `add_sos2_constraint` take `(variable, weight)` pairs
+in the same formats (at most one member nonzero for SOS1; at most two nonzero,
+adjacent in weight order, for SOS2). Members must have finite bounds, and SOS2
+weights must be distinct.
+
 ## Solving and reading the solution
 
 `solve()` searches for an optimal solution. Every solution meets each
@@ -118,8 +137,9 @@ return a verified solution, it returns an error:
 
 * `Error::Infeasible`: the problem has no solution. No assignment meets every
   constraint and bound within the feasibility tolerance while every integer
-  variable takes a whole number. See [`Error::Infeasible`] for the exact
-  conditions.
+  variable takes a whole number and every special ordered set holds with its
+  zeroed members at zero within their bounds. See [`Error::Infeasible`] for the
+  exact conditions.
 * `Error::Unbounded`: the objective can improve forever.
 * `Error::InternalError`: a numerical failure the solver could not recover
   from.
@@ -186,8 +206,10 @@ match problem.solve()? {
 Read a variable's value with `var_value` or by iterating over a `Solution`.
 An integer or boolean variable's value is within `int_tol` (default `1e-6`)
 of an integer, but is not necessarily that integer. Values like `0.9999999`
-are normal. A variable fixed at an integer by its bounds, the solve or an
-edit lies on that integer. Use `.round()` when you need an exact integer
+are normal. An integer or boolean variable fixed at an integer by its bounds,
+the solve or an edit lies on that integer. A zero member of a special ordered
+set lies within `tolerances.feasibility` of zero and is reported as computed.
+Use `.round()` when you need an exact integer
 (`var_domain` identifies integer and boolean variables), but remember that
 rounded values need not meet the constraints. Keep big-M coefficients no
 larger than the model needs.
@@ -211,18 +233,19 @@ for (var, value) in &solution {
 ```
 
 [`stats()`] reports LP iterations, elapsed time, the best proven bound and
-the current gap. For MILPs, it also reports the number of nodes solved.
+the current gap. For problems with integer or boolean variables or special
+ordered sets, it also reports the number of nodes solved.
 
 ### Duals
 
-For a problem without integer or boolean variables, a `Solution` also reports
-dual values. [`dual(constraint)`] is the constraint's shadow price, the rate
-at which the optimal objective changes as its right-hand side increases.
-`duals()` returns the dual value for each constraint, in the order they were
-added. `reduced_cost(var)` returns a variable's objective coefficient minus
-the sum of its constraint coefficients times the corresponding dual values.
-All three methods return `None` for a problem with integer or boolean
-variables.
+For a problem without integer or boolean variables or special ordered sets, a
+`Solution` also reports dual values. [`dual(constraint)`] is the constraint's
+shadow price, the rate at which the optimal objective changes as its right-hand
+side increases. `duals()` returns the dual value for each constraint, in the
+order they were added. `reduced_cost(var)` returns a variable's objective
+coefficient minus the sum of its constraint coefficients times the
+corresponding dual values. All three methods return `None` for a problem with
+integer or boolean variables or special ordered sets.
 
 ```rust
 use microlp::{ComparisonOp, OptimizationDirection, Problem};
@@ -297,12 +320,14 @@ let outcome = problem.solve_with(options)?;
 * `warm_start`: a starting assignment (it may cover only some variables).
   A good one gives the solver an immediate solution to improve on. It is
   advisory, if it isn't usable it is ignored, and a problem with only real
-  variables does not use it. A value that is NaN or infinite, or a variable
-  outside the problem, returns `Error::InvalidOperation`.
+  variables and no special ordered sets does not use it. A value that is NaN
+  or infinite, or a variable outside the problem, returns
+  `Error::InvalidOperation`.
 * `int_tol`, `tolerances`: `int_tol` (default `1e-6`) is how far a reported
   integer or boolean value may be from a whole number.
   `tolerances.feasibility` (default `1e-7`) is how far a solution may lie
-  outside a constraint or variable bound, as an absolute amount. A model
+  outside a constraint or variable bound, and the tolerance within which a
+  special ordered set member counts as zero, as an absolute amount. A model
   feasible only at slightly nonintegral integer values is normally reported
   `Infeasible`.
 * `presolve` (on by default): simplifies the problem before solving, making
@@ -311,9 +336,11 @@ let outcome = problem.solve_with(options)?;
   compare behavior or to rule it out when investigating a numerical problem.
 * `dual_fixing` (on by default): a presolve shortcut for integer variables.
   It keeps an optimal solution but can rule out other solutions, including
-  equally good ones. Turn it off when every integer solution must stay
-  reachable, for example when you enumerate solutions by adding constraints
-  and solving again. A `warm_start` hint turns it off.
+  equally good ones. Members of special ordered sets are never dual-fixed,
+  while other integer variables in the same model still are. Turn it off when
+  every integer solution must stay reachable, for example when you enumerate
+  solutions by adding constraints and solving again. A `warm_start` hint turns
+  it off.
 
 See [`SolveOptions`] and [`Tolerances`] for accepted values and exact
 conditions.
@@ -330,10 +357,11 @@ if you need to keep the preceding solution. The calls return a new
 `SolveOutcome`. `add_constraint` also returns the new constraint handle, and
 `unfix_var` reports whether it released a fix.
 
-Edits to LPs continue from the preceding solve, which is usually much faster
-than starting over. An infinite right-hand side on a constraint's open side
-switches it off, and a finite one switches it back on. See [`Solution`] for
-edit conditions, errors, and the settings each call uses.
+Edits to problems without integer or boolean variables or special ordered sets
+continue from the preceding solve, which is usually much faster than starting
+over. An infinite right-hand side on a constraint's open side switches it off,
+and a finite one switches it back on. See [`Solution`] for edit conditions,
+errors, and the settings each call uses.
 
 ```rust
 use microlp::{ComparisonOp, OptimizationDirection, Problem};
@@ -374,7 +402,7 @@ fn main() -> Result<(), Error> {
     let hours = [4.0, 3.0, 2.0, 6.0];
     let units: Vec<_> = profit
         .iter()
-        .map(|&p| problem.add_integer_var(p, (0, 10)))
+        .map(|&p| problem.add_integer_var(p, (0.0, 10.0)))
         .collect();
     problem.add_constraint(
         units.iter().zip(&hours).map(|(&v, &h)| (v, h)),
@@ -460,7 +488,7 @@ of this repository (the crates.io package does not include the benchmark data)
 with:
 
 ```bash
-cargo run -p microlp-benchmark --release
+cargo run --manifest-path benchmark/Cargo.toml --release
 ```
 
 The rival solvers set themselves up during the build so you must have a C++
@@ -475,7 +503,7 @@ toolchain, CMake and libclang:
 
 A solver you cannot build can be left out, e.g.
 ```bash
-cargo run -p microlp-benchmark --release --no-default-features --features highs,clarabel
+cargo run --manifest-path benchmark/Cargo.toml --release --no-default-features --features highs,clarabel
 ```
 
 ## License

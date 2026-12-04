@@ -660,7 +660,7 @@ fn milp_edits(cases: &mut Vec<Case>) {
             let mut p = Problem::new(Maximize);
             let x = p.add_var(50.0, (2.0, f64::INFINITY));
             let y = p.add_var(40.0, (0.0, 7.0));
-            let z = p.add_integer_var(45.0, (0, i32::MAX));
+            let z = p.add_integer_var(45.0, (0.0, i32::MAX as f64));
             p.add_constraint(&[(x, 3.0), (y, 2.0), (z, 1.0)], Le, 20.0);
             p.add_constraint(&[(x, 2.0), (y, 1.0), (z, 3.0)], Le, 15.0);
             let sol = require_solution(
