@@ -1062,3 +1062,45 @@ fn a_forcing_row_counts_its_round_off_as_room() {
         assert!(keeps(&pre, cons, xstar), "model {i}");
     }
 }
+
+/// Dual fixing leaves a locked var alone in both directions (a special
+/// ordered set's member, which the rows do not hold) and still fixes the
+/// others: with no row, an unlocked integer var that gains from rising is
+/// fixed at its upper bound and one that gains from falling at its lower.
+#[test]
+fn dual_fixing_leaves_locked_vars_alone() {
+    let cons: Vec<(CsVec, ComparisonOp, f64)> = vec![];
+    // Negative objective: rising helps (`bad_inc` locks vars 0 and 1).
+    let pre = presolve_with_locks(
+        &[-1.0, -1.0, -1.0],
+        &[0.0, 0.0, 0.0],
+        &[5.0, 5.0, 5.0],
+        &cons,
+        &[VarDomain::Integer; 3],
+        Mode::Mip,
+        1e-7,
+        1e-6,
+        true,
+        &[0, 1],
+    )
+    .unwrap();
+    assert_eq!(pre.var_mins, vec![0.0, 0.0, 5.0]);
+    assert_eq!(pre.var_maxs, vec![5.0, 5.0, 5.0]);
+
+    // Positive objective: falling helps (`bad_dec` locks vars 0 and 1).
+    let pre = presolve_with_locks(
+        &[1.0, 1.0, 1.0],
+        &[-5.0, -5.0, -5.0],
+        &[5.0, 5.0, 5.0],
+        &cons,
+        &[VarDomain::Integer; 3],
+        Mode::Mip,
+        1e-7,
+        1e-6,
+        true,
+        &[0, 1],
+    )
+    .unwrap();
+    assert_eq!(pre.var_mins, vec![-5.0, -5.0, -5.0]);
+    assert_eq!(pre.var_maxs, vec![5.0, 5.0, -5.0]);
+}
