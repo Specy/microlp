@@ -155,7 +155,7 @@ such as one bus angle, to remove the shared shift.
 If an objective coefficient times its variable value, or the sum of those
 terms, overflows `f64`, the solve returns [`Error::InternalError`]. This can
 happen even when the exact objective is representable. See the
-[known numerical cases](https://github.com/Specy/microlp/blob/v0.8.0/src/ARCHITECTURE.md#79-known-limitations).
+[known numerical cases](https://github.com/Specy/microlp/blob/v0.9.0/src/ARCHITECTURE.md#79-known-limitations).
 
 # Time limits, resuming, and editing
 
