@@ -330,7 +330,13 @@ impl BasisSolver {
             }
             debug_assert!(diag != 0.0, "eta column without its pivot entry");
             let y_r = *self.rhs.get(r_leaving);
-            *self.rhs.get_mut(r_leaving) = diag * y_r - acc;
+            let new_y_r = diag * y_r - acc;
+            // An entry that stays zero stays out of the pattern: most etas
+            // leave a sparse right-hand side alone, and every entry marked
+            // here is one more for the solve and for its caller to visit.
+            if new_y_r != 0.0 || self.rhs.is_nonzero[r_leaving] {
+                *self.rhs.get_mut(r_leaving) = new_y_r;
+            }
         }
 
         self.lu_factors_transp

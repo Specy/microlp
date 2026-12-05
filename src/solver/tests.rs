@@ -760,6 +760,67 @@ fn cost_off_bound_is_in_user_units_on_a_scaled_column() {
     assert!(at_lower);
 }
 
+/// A transposed solve marks only the entries it gives a value: an eta that
+/// leaves its row's entry at zero adds nothing to the pattern, so a sparse
+/// right-hand side stays sparse through a long eta file. Five rows on the
+/// slack basis (identity factors), with the etas of pivots in rows 0, 1 and
+/// 2, the last with an entry in row 3.
+#[test]
+fn a_transposed_solve_keeps_zero_entries_out_of_its_pattern() {
+    init();
+    let n = 5;
+    let rows: Vec<_> = (0..n)
+        .map(|r| {
+            let mut coeffs = vec![0.0; n];
+            coeffs[r] = 1.0;
+            (to_sparse(&coeffs), ComparisonOp::Le, 1.0)
+        })
+        .collect();
+    let mut solver = Solver::try_new(
+        &[0.0; 5],
+        &[0.0; 5],
+        &[10.0; 5],
+        &rows,
+        &[VarDomain::Real; 5],
+        None,
+        crate::Tolerances::default().feasibility,
+    )
+    .unwrap();
+    for (row, column) in [
+        (0, vec![(0, 2.0)]),
+        (1, vec![(1, 4.0)]),
+        (2, vec![(2, 8.0), (3, 1.0)]),
+    ] {
+        let mut scattered = crate::sparse::ScatteredVec::empty(n);
+        for &(r, value) in &column {
+            *scattered.get_mut(r) = value;
+        }
+        let mut col_coeffs = crate::sparse::SparseVec::new();
+        scattered.to_sparse_vec(&mut col_coeffs);
+        let pivot = column[0].1;
+        solver.basis_solver.push_eta_matrix(&col_coeffs, row, pivot);
+    }
+
+    let pattern_and_values = |solver: &mut Solver, row: usize| {
+        let mut dense = vec![0.0; n];
+        dense[row] = 1.0;
+        solver.basis_solver.solve_transp_dense_with_etas(&mut dense);
+        let sparse = solver
+            .basis_solver
+            .solve_transp(std::iter::once((row, &1.0)));
+        let values: Vec<f64> = (0..n).map(|r| *sparse.get(r)).collect();
+        assert_eq!(values, dense, "row {row}");
+        let mut pattern = sparse.nonzero.clone();
+        pattern.sort_unstable();
+        pattern
+    };
+    // No eta touches row 4.
+    assert_eq!(pattern_and_values(&mut solver, 4), [4]);
+    // The last eta carries row 3 into row 2; the others leave theirs at zero.
+    assert_eq!(pattern_and_values(&mut solver, 3), [2, 3]);
+    assert_eq!(pattern_and_values(&mut solver, 0), [0]);
+}
+
 /// A basis the factorization finds singular loads repaired and solves. `x`
 /// and `y` have the same column in `x + y <= 4`, `2 x + 2 y <= 10`, so
 /// `{x, y}` is singular: the load makes `y` non-basic at its lower bound, the
