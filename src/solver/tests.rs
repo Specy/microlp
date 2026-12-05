@@ -821,6 +821,40 @@ fn a_transposed_solve_keeps_zero_entries_out_of_its_pattern() {
     assert_eq!(pattern_and_values(&mut solver, 0), [0]);
 }
 
+/// The primal steepest-edge weights a solve updates pivot by pivot are those
+/// recomputed from the final basis, `||B^-1 a_j||^2 + 1` per non-basic
+/// column.
+#[test]
+fn updated_primal_edge_weights_match_the_recomputed_ones() {
+    init();
+    // minimize -x - 2y - 3z s.t. x + y + z <= 10, x - y <= 2,
+    // x + 3y + 2z <= 15, z <= 4.
+    let mut solver = Solver::try_new(
+        &[-1.0, -2.0, -3.0],
+        &[0.0, 0.0, 0.0],
+        &[f64::INFINITY; 3],
+        &[
+            (to_sparse(&[1.0, 1.0, 1.0]), ComparisonOp::Le, 10.0),
+            (to_sparse(&[1.0, -1.0, 0.0]), ComparisonOp::Le, 2.0),
+            (to_sparse(&[1.0, 3.0, 2.0]), ComparisonOp::Le, 15.0),
+            (to_sparse(&[0.0, 0.0, 1.0]), ComparisonOp::Le, 4.0),
+        ],
+        &[VarDomain::Real; 3],
+        None,
+        crate::Tolerances::default().feasibility,
+    )
+    .unwrap();
+    assert!(solver.enable_primal_steepest_edge, "fixture");
+    assert_eq!(solver.initial_solve().unwrap(), StopReason::Finished);
+    assert!(solver.lp_iterations >= 3, "{}", solver.lp_iterations);
+    let updated = solver.primal_edge_sq_norms.clone();
+    solver.recalc_primal_sq_norms();
+    assert_eq!(updated.len(), solver.primal_edge_sq_norms.len());
+    for (updated, exact) in updated.iter().zip(&solver.primal_edge_sq_norms) {
+        assert!((updated - exact).abs() <= 1e-9 * exact, "{updated} {exact}");
+    }
+}
+
 /// A basis the factorization finds singular loads repaired and solves. `x`
 /// and `y` have the same column in `x + y <= 4`, `2 x + 2 y <= 10`, so
 /// `{x, y}` is singular: the load makes `y` non-basic at its lower bound, the

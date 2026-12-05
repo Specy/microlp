@@ -414,7 +414,6 @@ pub(crate) struct Solver {
 
     // Recomputed on each pivot
     col_coeffs: SparseVec,
-    sq_norms_update_helper: Vec<f64>,
     inv_basis_row_coeffs: SparseVec,
     row_coeffs: ScatteredVec,
     /// The combined column `Σ Δx_c a_c` of the bound flips of one dual step
@@ -741,11 +740,6 @@ impl Solver {
         // If is dual feasible at start, we don't need lengthy primal phase2.
         // Thus we can skip expensive calculations for primal sq. norms.
         let enable_primal_steepest_edge = enable_steepest_edge && !is_dual_feasible;
-        let sq_norms_update_helper = if enable_primal_steepest_edge {
-            vec![0.0; num_total_vars - num_constraints]
-        } else {
-            vec![]
-        };
 
         let mut nb_var_obj_coeffs = vec![];
         let mut primal_edge_sq_norms = vec![];
@@ -846,7 +840,6 @@ impl Solver {
             widened: Vec::new(),
             cur_obj_val: obj_val,
             col_coeffs: SparseVec::new(),
-            sq_norms_update_helper,
             inv_basis_row_coeffs: SparseVec::new(),
             row_coeffs: ScatteredVec::empty(num_total_vars - num_constraints),
             flip_rhs: ScatteredVec::empty(num_constraints),
@@ -5153,26 +5146,6 @@ impl Solver {
         let tmp = self.basis_solver.solve_transp(self.col_coeffs.iter());
         // now tmp contains the v vector from the article.
 
-        for &r in tmp.indices() {
-            //guaranteed to be a valid index
-            for &v in self.orig_constraints.outer_view(r).unwrap().indices() {
-                if let VarState::NonBasic(idx) = self.var_states[v] {
-                    self.sq_norms_update_helper[idx] = 0.0;
-                }
-            }
-        }
-        // now significant positions in sq_norms_update_helper are cleared.
-
-        for (r, &coeff) in tmp.iter() {
-            //guaranteed to be a valid index
-            for (v, &val) in self.orig_constraints.outer_view(r).unwrap().iter() {
-                if let VarState::NonBasic(idx) = self.var_states[v] {
-                    self.sq_norms_update_helper[idx] += val * coeff;
-                }
-            }
-        }
-        // now sq_norms_update_helper contains transp(N) * v vector.
-
         // Calculate pivot_sq_norm directly to avoid loss of precision.
         let pivot_sq_norm = self.col_coeffs.sq_norm() + 1.0;
         // assert!((self.primal_edge_sq_norms[entering_col] - pivot_sq_norm).abs() < 0.1);
@@ -5183,7 +5156,15 @@ impl Solver {
             if c == entering_col {
                 *weight = pivot_sq_norm / pivot_coeff_sq;
             } else {
-                *weight += -2.0 * r_coeff * self.sq_norms_update_helper[c] / pivot_coeff
+                // The entry of transp(N) * v of this column: only the
+                // columns of the pivot row have a weight to update.
+                //guaranteed to be a valid index
+                let col = self
+                    .orig_constraints_csc
+                    .outer_view(self.nb_vars[c])
+                    .unwrap();
+                let n_v: f64 = col.iter().map(|(r, &val)| val * tmp.get(r)).sum();
+                *weight += -2.0 * r_coeff * n_v / pivot_coeff
                     + pivot_sq_norm * r_coeff * r_coeff / pivot_coeff_sq;
             }
             // Before the floor: `f64::max` would turn a NaN or `-inf` into
