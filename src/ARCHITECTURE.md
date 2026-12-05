@@ -300,6 +300,10 @@ scratch, LU refactorized, feasibility flags recomputed honestly. Two contracts m
   gives a non-basic var (the lower bound if finite, else the upper, else 0). `load_basis`
   fails only on a basis of the wrong shape, a bug, and leaves the state untouched then.
 
+`load_basis_with_bounds(&Basis, bounds)` is `set_var_bounds` on each `(var, min, max)` and
+then `load_basis`, without the step of `set_var_bounds` that moves the vertex, which the
+load replaces whole. It refuses what either refuses, with the state untouched.
+
 **`reported_values()`** — the verified point in user units, as the engine computed it: what
 every read-out and every candidate is. Nothing is snapped: a fixed var's value is within its
 bound tolerance of its value (a fixed integer var's on it, §7.2), an integer var's within the
@@ -461,9 +465,11 @@ the cost of the visit: **is the solver already sitting at this node's parent's o
   tightened bound (or one or more `[0, 0]` fixings for an SOS child). Skip the basis load
   entirely; `reoptimize` is a short dual-simplex run. This is the common case while diving.
 - Otherwise → **jump**: load the node's stored parent basis (one refactorization), then
-  reoptimize. `last_solved_id` is cleared on every path where the solver moves away from a
-  just-solved optimum (prune-after-solve, infeasible, requeue, incumbent adoption), so the
-  warm-dive check can never false-positive: ids are unique per branching.
+  reoptimize. The bounds and the basis go in together (`load_basis_with_bounds`): the load
+  rebuilds the vertex, so the bounds do not move the old one first. `last_solved_id` is
+  cleared on every path where the solver moves away from a just-solved optimum
+  (prune-after-solve, infeasible, requeue, incumbent adoption), so the warm-dive check can
+  never false-positive: ids are unique per branching.
 
 ### 5.3 Node LP solving and the robustness valves
 

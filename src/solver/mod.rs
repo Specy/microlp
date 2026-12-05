@@ -1291,21 +1291,12 @@ impl Solver {
         (min, max)
     }
 
-    /// Change a variable's bounds (user units) in place. Records the new bounds
-    /// and repairs the invariants that depend on them; does NOT run simplex —
-    /// call [`Self::reoptimize`] afterwards. Returns `Err(Infeasible)` with
-    /// state untouched if `min > max`, and `Err(InternalError)` with state
-    /// untouched if a bound in the engine's units is NaN, a lower bound of
-    /// `+∞` or an upper bound of `-∞`: a NaN, or a value the column factor
-    /// takes beyond `f64`.
-    pub(crate) fn set_var_bounds(&mut self, var: usize, min: f64, max: f64) -> Result<(), Error> {
+    /// The bounds `[min, max]` (user units) of `var` in the engine's scaled
+    /// units, or the error [`Self::set_var_bounds`] refuses them with.
+    fn scaled_bounds(&self, var: usize, min: f64, max: f64) -> Result<(f64, f64), Error> {
         if min > max {
             return Err(Error::Infeasible);
         }
-        debug_assert!(
-            !self.bounds_modified,
-            "a bound changed during a primal phase"
-        );
         // Dividing by a power of two is exact, so the user's bound maps to
         // exactly one internal bound, unless it leaves the range of `f64`.
         let s = self.col_scale(var);
@@ -1320,15 +1311,41 @@ impl Solver {
                  scaled units"
             )));
         }
-        let (min, max) = (scaled_min, scaled_max);
-        // The new bounds are the model's, in force from here on.
+        Ok((scaled_min, scaled_max))
+    }
+
+    /// Take `[min, max]` (scaled units) as the model's bounds of `var`, in
+    /// force from here on, with the tolerance they give it. The vertex is the
+    /// caller's to bring in line with them.
+    fn record_bounds(&mut self, var: usize, min: f64, max: f64) {
+        debug_assert!(
+            !self.bounds_modified,
+            "a bound changed during a primal phase"
+        );
         self.widened.retain(|w| w.var != var);
         self.orig_var_mins[var] = min;
         self.orig_var_maxs[var] = max;
         if var < self.num_vars {
-            self.var_tols[var] =
-                structural_tol(s, min, max, self.feasibility, self.is_integer(var));
+            self.var_tols[var] = structural_tol(
+                self.col_scale(var),
+                min,
+                max,
+                self.feasibility,
+                self.is_integer(var),
+            );
         }
+    }
+
+    /// Change a variable's bounds (user units) in place. Records the new bounds
+    /// and repairs the invariants that depend on them; does NOT run simplex —
+    /// call [`Self::reoptimize`] afterwards. Returns `Err(Infeasible)` with
+    /// state untouched if `min > max`, and `Err(InternalError)` with state
+    /// untouched if a bound in the engine's units is NaN, a lower bound of
+    /// `+∞` or an upper bound of `-∞`: a NaN, or a value the column factor
+    /// takes beyond `f64`.
+    pub(crate) fn set_var_bounds(&mut self, var: usize, min: f64, max: f64) -> Result<(), Error> {
+        let (min, max) = self.scaled_bounds(var, min, max)?;
+        self.record_bounds(var, min, max);
         let tol = self.var_tols[var];
         match self.var_states[var] {
             VarState::Basic(row) => {
@@ -2203,11 +2220,52 @@ impl Solver {
     ///
     /// `InternalError` for a basis of the wrong shape, with the state untouched.
     pub(crate) fn load_basis(&mut self, basis: &Basis) -> Result<(), Error> {
+        self.check_basis_shape(basis)?;
+        self.rebuild_from(basis)
+    }
+
+    /// [`Self::load_basis`] under new bounds: each `(var, min, max)` of
+    /// `bounds` (user units) first becomes the var's bounds, as from
+    /// [`Self::set_var_bounds`] but without moving the vertex, which the load
+    /// rebuilds whole.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::set_var_bounds`] and of [`Self::load_basis`], with the
+    /// state untouched.
+    pub(crate) fn load_basis_with_bounds(
+        &mut self,
+        basis: &Basis,
+        bounds: &[(usize, f64, f64)],
+    ) -> Result<(), Error> {
+        self.check_basis_shape(basis)?;
+        let scaled = bounds
+            .iter()
+            .map(|&(var, min, max)| {
+                self.scaled_bounds(var, min, max)
+                    .map(|(min, max)| (var, min, max))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (var, min, max) in scaled {
+            self.record_bounds(var, min, max);
+        }
+        self.rebuild_from(basis)
+    }
+
+    /// `InternalError` unless `basis` has one status per total var and one
+    /// basic var per row.
+    fn check_basis_shape(&self, basis: &Basis) -> Result<(), Error> {
         let n = self.num_total_vars();
         let m = self.num_constraints();
         if basis.0.len() != n || basis.0.iter().filter(|s| **s == VarStatus::Basic).count() != m {
             return Err(Error::InternalError("basis shape mismatch".to_string()));
         }
+        Ok(())
+    }
+
+    /// The load of [`Self::load_basis`], for a basis of the right shape.
+    fn rebuild_from(&mut self, basis: &Basis) -> Result<(), Error> {
+        let n = self.num_total_vars();
         debug_assert!(!self.costs_modified, "a basis loaded during a dual phase");
         debug_assert!(
             !self.bounds_modified,

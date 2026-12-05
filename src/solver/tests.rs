@@ -635,6 +635,65 @@ fn load_basis_rejects_wrong_shape() {
     assert_eq!(solver.lp_iterations, iterations);
 }
 
+/// `load_basis_with_bounds` ends in the state `set_var_bounds` on each var
+/// and then `load_basis` end in, and the re-solve from it takes the same
+/// pivots. It refuses a crossing bound or a basis of the wrong shape with the
+/// state untouched, bounds included.
+#[test]
+fn load_basis_with_bounds_matches_the_bounds_then_the_load() {
+    init();
+    // minimize -x - 2y - z s.t. x + y + z <= 4, x - y >= -1, 0 <= x, y, z <= 3.
+    let mut solver = Solver::try_new(
+        &[-1.0, -2.0, -1.0],
+        &[0.0, 0.0, 0.0],
+        &[3.0, 3.0, 3.0],
+        &[
+            (to_sparse(&[1.0, 1.0, 1.0]), ComparisonOp::Le, 4.0),
+            (to_sparse(&[1.0, -1.0, 0.0]), ComparisonOp::Ge, -1.0),
+        ],
+        &[VarDomain::Real, VarDomain::Real, VarDomain::Real],
+        None,
+        crate::Tolerances::default().feasibility,
+    )
+    .unwrap();
+    solver.initial_solve().unwrap();
+    let basis = solver.snapshot_basis();
+    // Another vertex, so that the load has one to replace.
+    solver.set_var_bounds(1, 0.0, 1.0).unwrap();
+    assert_eq!(solver.reoptimize().unwrap(), StopReason::Finished);
+
+    // A basic var, a non-basic one that moves, and a fixing.
+    let bounds = [(0, 1.0, 2.0), (1, 0.0, 3.0), (2, 0.0, 0.0)];
+    let mut stepwise = solver.clone();
+    for &(var, min, max) in &bounds {
+        stepwise.set_var_bounds(var, min, max).unwrap();
+    }
+    stepwise.load_basis(&basis).unwrap();
+    let mut at_once = solver.clone();
+    at_once.load_basis_with_bounds(&basis, &bounds).unwrap();
+    assert_eq!(format!("{at_once:?}"), format!("{stepwise:?}"));
+    assert_eq!(at_once.var_tols, stepwise.var_tols);
+
+    assert_eq!(at_once.reoptimize().unwrap(), StopReason::Finished);
+    assert_eq!(stepwise.reoptimize().unwrap(), StopReason::Finished);
+    assert_eq!(format!("{at_once:?}"), format!("{stepwise:?}"));
+    assert_eq!(at_once.lp_iterations, stepwise.lp_iterations);
+
+    let state = format!("{solver:?}");
+    let crossing = [(0, 1.0, 2.0), (1, 2.0, 1.0)];
+    assert_eq!(
+        solver.load_basis_with_bounds(&basis, &crossing),
+        Err(Error::Infeasible)
+    );
+    assert_eq!(format!("{solver:?}"), state);
+    let wrong_shape = Basis(vec![VarStatus::Basic]);
+    assert!(matches!(
+        solver.load_basis_with_bounds(&wrong_shape, &bounds),
+        Err(Error::InternalError(_))
+    ));
+    assert_eq!(format!("{solver:?}"), state);
+}
+
 /// A basis the factorization finds singular loads repaired and solves. `x`
 /// and `y` have the same column in `x + y <= 4`, `2 x + 2 y <= 10`, so
 /// `{x, y}` is singular: the load makes `y` non-basic at its lower bound, the

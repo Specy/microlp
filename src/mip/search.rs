@@ -166,35 +166,45 @@ fn node_objective(state: &MipState) -> Result<f64, Error> {
     Ok(objective)
 }
 
-/// Apply `node`'s bounds to the solver: reset each var in `applied` that the
-/// node has no entry for to its root bounds, then set every entry of the
-/// node, also one already in force, which drops any widening a previous
-/// solve left on it (`Solver::set_var_bounds`). Returns false (node pruned,
-/// solver untouched) if the node's bounds cross.
-fn apply_node_bounds(state: &mut MipState, node: &Node) -> bool {
+/// Bring the solver to `node`: its bounds, and its basis unless the solver
+/// holds its parent's optimum (`warm`), where only the bounds change. Each var
+/// in `applied` that the node has no entry for returns to its root bounds, and
+/// every entry of the node is set, also one already in force, which drops any
+/// widening a previous solve left on it (`Solver::set_var_bounds`). Returns
+/// false (node pruned, solver untouched) if the node's bounds cross, and the
+/// engine's error, with the solver untouched too, for a basis or a bound it
+/// refuses.
+fn enter_node(state: &mut MipState, node: &Node, warm: bool) -> Result<bool, Error> {
     let target = &node.bound_changes;
     if target.iter().any(|&(_, lo, hi)| lo > hi) {
-        return false;
+        return Ok(false);
     }
-    // Reset vars that are currently changed but absent from the target.
-    for &(v, _, _) in &state.applied {
-        if target.binary_search_by_key(&v, |t| t.0).is_err() {
-            let (rlo, rhi) = state.root_bounds[v];
+    let root_bounds = &state.root_bounds;
+    let resets = state
+        .applied
+        .iter()
+        .filter(|&&(v, _, _)| target.binary_search_by_key(&v, |t| t.0).is_err())
+        .map(|&(v, _, _)| (v, root_bounds[v].0, root_bounds[v].1));
+    let changes = resets.chain(target.iter().copied());
+    if warm {
+        for (v, lo, hi) in changes {
             state
                 .solver
-                .set_var_bounds(v, rlo, rhi)
-                .expect("root bounds cannot cross");
+                .set_var_bounds(v, lo, hi)
+                .expect("root bounds and validated bounds cannot cross");
+        }
+    } else {
+        // The load rebuilds the vertex, so the bounds need not move it first.
+        let changes: Vec<_> = changes.collect();
+        match state.solver.load_basis_with_bounds(&node.basis, &changes) {
+            Err(Error::Infeasible) => {
+                unreachable!("root bounds and validated bounds cannot cross")
+            }
+            result => result?,
         }
     }
-    // Set every target bound, those in force too (validated above, cannot fail).
-    for &(v, lo, hi) in target {
-        state
-            .solver
-            .set_var_bounds(v, lo, hi)
-            .expect("validated bounds cannot cross");
-    }
     state.applied.clone_from(target);
-    true
+    Ok(true)
 }
 
 /// Branch at the solver's current (just solved) optimum.
@@ -623,14 +633,10 @@ enum NodeVisit {
 
 /// Reconstruct and process one node selected by the outer search policy.
 fn visit_node(state: &mut MipState, node: Node, domains: &[VarDomain]) -> Result<NodeVisit, Error> {
-    if !apply_node_bounds(state, &node) {
+    let warm = state.last_solved_id == Some(node.parent_id);
+    if !enter_node(state, &node, warm)? {
         state.diving = false;
         return Ok(NodeVisit::Pruned);
-    }
-
-    let warm = state.last_solved_id == Some(node.parent_id);
-    if !warm {
-        state.solver.load_basis(&node.basis)?;
     }
 
     match solve_node_lp(state)? {
