@@ -1104,3 +1104,36 @@ fn dual_fixing_leaves_locked_vars_alone() {
     assert_eq!(pre.var_mins, vec![-5.0, -5.0, -5.0]);
     assert_eq!(pre.var_maxs, vec![5.0, 5.0, -5.0]);
 }
+
+#[test]
+fn an_implied_bound_of_zero_keeps_the_sign_of_its_rounding() {
+    use super::model::{Implied, Tightening};
+    // A lower bound of exactly zero after its relaxation is `+0`, and one
+    // rounded up to zero from below is `-0`, as `ceil` gives them.
+    let lower = |bound: f64, relax: f64| {
+        let implied = Implied {
+            bound,
+            relax,
+            upper: false,
+        };
+        implied.tightening(true, (-3.0, 5.0), (-3.0, 5.0), 1e-7)
+    };
+    assert!(matches!(lower(0.25, 0.25), Tightening::To(b) if b == 0.0 && b.is_sign_positive()));
+    assert!(matches!(lower(-0.5, 0.25), Tightening::To(b) if b == 0.0 && b.is_sign_negative()));
+}
+
+#[test]
+fn an_activity_beyond_f64_decides_nothing() {
+    use super::model::Activity;
+    // 1e308 + 1e308 - 1e308 is 1e308, and its plain sum is infinite.
+    let coeffs = csvec(3, &[(0, 1e308), (1, 1e308), (2, -1e308)]);
+    let ones = [1.0; 3];
+    let activity = Activity::over(coeffs.iter().map(|(v, &a)| (v, a)), &ones, &ones, |_, _| {
+        1e-7
+    });
+    assert!(activity.l.is_nan() && activity.u.is_nan());
+    assert_eq!((activity.ninf_l, activity.ninf_u), (0, 0));
+    // Nothing follows from it for a term of the row.
+    let implied = activity.implied(1e308, 1.0, 1.0, 0.0, true, 0.0, 0.0, |_| 1e-7);
+    assert!(implied.is_some_and(|implied| !implied.bound.is_finite()));
+}

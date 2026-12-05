@@ -2,7 +2,9 @@
 //! themselves. The module docs in [`super`] give the working-vs-emitted bound
 //! split and the tolerance model every decision here is made against.
 
-use super::model::{is_int_domain, term_range, Activity, Binding, Mode, PresolveStats, Row};
+use super::model::{
+    is_int_domain, Activity, Binding, Implied, Mode, PresolveStats, Row, Tightening,
+};
 use super::params::*;
 use crate::solver::{
     bound_tolerance, row_tolerance, row_violation, slack_tol, CDouble, ROUNDOFF_FLOOR,
@@ -85,36 +87,8 @@ impl Work<'_> {
         } else {
             (&self.elo, &self.ehi)
         };
-        let mut act = Activity {
-            l: 0.0,
-            u: 0.0,
-            ninf_l: 0,
-            ninf_u: 0,
-            abs_l: 0.0,
-            abs_u: 0.0,
-            slack_l: 0.0,
-            slack_u: 0.0,
-        };
-        for (&v, &a) in row.vars.iter().zip(&row.coeffs) {
-            let (cmin, cmax) = term_range(a, lo[v], hi[v]);
-            if cmin.is_finite() {
-                act.l += cmin;
-                act.abs_l += cmin.abs();
-            } else {
-                act.ninf_l += 1;
-            }
-            if cmax.is_finite() {
-                act.u += cmax;
-                act.abs_u += cmax.abs();
-            } else {
-                act.ninf_u += 1;
-            }
-            // At the minimum corner the var sits at its lower bound when
-            // its coefficient is positive, at its upper bound otherwise.
-            act.slack_l += a.abs() * self.bound_tol(v, a < 0.0);
-            act.slack_u += a.abs() * self.bound_tol(v, a > 0.0);
-        }
-        act
+        let terms = row.vars.iter().copied().zip(row.coeffs.iter().copied());
+        Activity::over(terms, lo, hi, |v, upper| self.bound_tol(v, upper))
     }
 
     /// The fixings `(var, value)` of a forcing row whose corner
@@ -250,96 +224,45 @@ impl Work<'_> {
             .sum()
     }
 
-    /// Record the implied upper bound `q` for var `v`, valid for every point
-    /// the engine may return once relaxed outward by `relax` (in var units).
-    /// Integer bounds round and are emitted; continuous bounds stay
-    /// working-only. A crossing within the var's bound tolerance is no
-    /// reduction (the solver handles slivers); beyond it, a proof of
-    /// infeasibility.
-    fn tighten_upper(&mut self, v: usize, q: f64, relax: f64) -> Result<bool, Error> {
-        if !q.is_finite() {
-            return Ok(false);
-        }
-        if self.is_int(v) {
-            let qi = (q + relax).floor();
-            if qi < self.ehi[v] - 0.5 {
-                if qi < self.wlo[v] - 0.5 {
-                    // Integral bounds crossing: an integer-empty range.
-                    debug!(
-                        "presolve: var {v} integer upper {qi} < lower {}",
-                        self.wlo[v]
-                    );
-                    return Err(Error::Infeasible);
-                }
-                self.ehi[v] = qi;
-                self.whi[v] = self.whi[v].min(qi);
-                self.stats.bounds_tightened += 1;
-                self.mark_var(v);
-                return Ok(true);
+    /// Record the bound `implied` on var `v`, where it tightens the var's
+    /// bounds ([`Implied::tightening`]). Integer bounds are emitted;
+    /// continuous bounds stay working-only. Whether a bound moved.
+    fn tighten(&mut self, v: usize, implied: &Implied) -> Result<bool, Error> {
+        let integer = self.is_int(v);
+        let tightening = implied.tightening(
+            integer,
+            (self.elo[v], self.ehi[v]),
+            (self.wlo[v], self.whi[v]),
+            self.bound_tol(v, !implied.upper),
+        );
+        let bound = match tightening {
+            Tightening::None => return Ok(false),
+            Tightening::Empty => {
+                debug!(
+                    "presolve: var {v} implied {} bound {:e} leaves no value in [{:e}, {:e}]",
+                    if implied.upper { "upper" } else { "lower" },
+                    implied.bound,
+                    self.wlo[v],
+                    self.whi[v]
+                );
+                return Err(Error::Infeasible);
             }
+            Tightening::To(bound) => bound,
+        };
+        if implied.upper {
+            if integer {
+                self.ehi[v] = bound;
+            }
+            self.whi[v] = self.whi[v].min(bound);
         } else {
-            let nq = q + relax;
-            if nq < self.whi[v] - IMPROVE_REL * nq.abs().max(1.0) {
-                if nq < self.wlo[v] {
-                    if self.wlo[v] - nq > self.bound_tol(v, false) {
-                        debug!(
-                            "presolve: var {v} implied upper {nq:e} < lower {:e}",
-                            self.wlo[v]
-                        );
-                        return Err(Error::Infeasible);
-                    }
-                    return Ok(false); // sub-tolerance sliver: leave it alone
-                }
-                self.whi[v] = nq;
-                self.stats.bounds_tightened += 1;
-                self.mark_var(v);
-                return Ok(true);
+            if integer {
+                self.elo[v] = bound;
             }
+            self.wlo[v] = self.wlo[v].max(bound);
         }
-        Ok(false)
-    }
-
-    /// Mirror of [`Self::tighten_upper`] for the lower bound.
-    fn tighten_lower(&mut self, v: usize, q: f64, relax: f64) -> Result<bool, Error> {
-        if !q.is_finite() {
-            return Ok(false);
-        }
-        if self.is_int(v) {
-            let qi = (q - relax).ceil();
-            if qi > self.elo[v] + 0.5 {
-                if qi > self.whi[v] + 0.5 {
-                    debug!(
-                        "presolve: var {v} integer lower {qi} > upper {}",
-                        self.whi[v]
-                    );
-                    return Err(Error::Infeasible);
-                }
-                self.elo[v] = qi;
-                self.wlo[v] = self.wlo[v].max(qi);
-                self.stats.bounds_tightened += 1;
-                self.mark_var(v);
-                return Ok(true);
-            }
-        } else {
-            let nq = q - relax;
-            if nq > self.wlo[v] + IMPROVE_REL * nq.abs().max(1.0) {
-                if nq > self.whi[v] {
-                    if nq - self.whi[v] > self.bound_tol(v, true) {
-                        debug!(
-                            "presolve: var {v} implied lower {nq:e} > upper {:e}",
-                            self.whi[v]
-                        );
-                        return Err(Error::Infeasible);
-                    }
-                    return Ok(false);
-                }
-                self.wlo[v] = nq;
-                self.stats.bounds_tightened += 1;
-                self.mark_var(v);
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        self.stats.bounds_tightened += 1;
+        self.mark_var(v);
+        Ok(true)
     }
 
     /// Whether an all-substituted row holds at its vars' fixed values, judged
@@ -594,57 +517,29 @@ impl Work<'_> {
                 }
             }
 
-            // Per-term implied bounds from working activities, each relaxed by
-            // the row's budget at the corner where the bound is attained
-            // (this term at the bound, the rest at its extreme), by the
-            // round-off of computing the rest by cancellation against this
-            // term's own range, and by the bound slack, so that it holds for
-            // every point the engine may return. Bounds tightened earlier in
-            // this loop are not folded into `wact`: the stale activity is
-            // looser, hence still valid.
+            // Per-term implied bounds from working activities
+            // (`Activity::implied`). Bounds tightened earlier in this loop
+            // are not folded into `wact`: the stale activity is looser,
+            // hence still valid.
             for i in 0..row.vars.len() {
                 let (v, a) = (row.vars[i], row.coeffs[i]);
-                let (cmin, cmax) = term_range(a, self.wlo[v], self.whi[v]);
-                let rest_l = if cmin.is_finite() {
-                    (wact.ninf_l == 0).then_some(wact.l - cmin)
-                } else {
-                    (wact.ninf_l == 1).then_some(wact.l)
-                };
-                let rest_u = if cmax.is_finite() {
-                    (wact.ninf_u == 0).then_some(wact.u - cmax)
-                } else {
-                    (wact.ninf_u == 1).then_some(wact.u)
-                };
-                if row_hi.is_finite() {
-                    if let Some(rl) = rest_l {
-                        let q = (row_hi - rl) / a;
-                        let rest_abs = wact.abs_l - if cmin.is_finite() { cmin.abs() } else { 0.0 };
-                        let mag =
-                            row.rhs_mag(row_hi) + rest_abs.max(0.0) + (row_hi - rl).abs() + fold;
-                        let relax =
-                            (self.budget(row, mag) + ROUNDOFF_FLOOR * wact.abs_l + wact.slack_l)
-                                / a.abs();
-                        if a > 0.0 {
-                            self.tighten_upper(v, q, relax)?;
-                        } else {
-                            self.tighten_lower(v, q, relax)?;
-                        }
+                let (lo, hi) = (self.wlo[v], self.whi[v]);
+                for (side, upper_side) in [(row_hi, true), (row_lo, false)] {
+                    if !side.is_finite() {
+                        continue;
                     }
-                }
-                if row_lo.is_finite() {
-                    if let Some(ru) = rest_u {
-                        let q = (row_lo - ru) / a;
-                        let rest_abs = wact.abs_u - if cmax.is_finite() { cmax.abs() } else { 0.0 };
-                        let mag =
-                            row.rhs_mag(row_lo) + rest_abs.max(0.0) + (row_lo - ru).abs() + fold;
-                        let relax =
-                            (self.budget(row, mag) + ROUNDOFF_FLOOR * wact.abs_u + wact.slack_u)
-                                / a.abs();
-                        if a > 0.0 {
-                            self.tighten_lower(v, q, relax)?;
-                        } else {
-                            self.tighten_upper(v, q, relax)?;
-                        }
+                    let implied = wact.implied(
+                        a,
+                        lo,
+                        hi,
+                        side,
+                        upper_side,
+                        row.rhs_mag(side),
+                        fold,
+                        |mag| self.budget(row, mag),
+                    );
+                    if let Some(implied) = implied {
+                        self.tighten(v, &implied)?;
                     }
                 }
             }
