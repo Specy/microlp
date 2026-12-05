@@ -1055,7 +1055,12 @@ impl Solver {
     /// slack set from its row takes (the row check, the starting vertex, an
     /// added row).
     fn row_slack(&self, r: usize) -> (f64, BoundTols) {
-        let (lhs, magnitude) = self.row_activity(r, |v| self.internal_value(v));
+        self.row_slack_at(r, |v| self.internal_value(v))
+    }
+
+    /// [`Self::row_slack`] with the structural values read through `x`.
+    fn row_slack_at(&self, r: usize, x: impl Fn(usize) -> f64 + Copy) -> (f64, BoundTols) {
+        let (lhs, magnitude) = self.row_activity(r, x);
         let (tol, terms) = (self.feasibility * self.row_scales[r], self.row_terms(r));
         let tols = self.slack_tols(r, magnitude);
         let compensated = || {
@@ -1064,7 +1069,7 @@ impl Solver {
             let terms = row
                 .iter()
                 .filter(|&(v, _)| v < self.num_vars)
-                .map(|(v, &coeff)| (coeff, self.internal_value(v)));
+                .map(|(v, &coeff)| (coeff, x(v)));
             implied_slack(self.orig_rhs[r], terms).0
         };
         if !plain_sum_resolves(tol, magnitude, terms) {
@@ -1859,8 +1864,11 @@ impl Solver {
     /// slack (on a widened side, the evaluation margin alone).
     fn check_rows(&mut self) -> bool {
         let mut hold = true;
+        // The structural values, which the pass does not change, laid out
+        // once: a row then reads each of its terms' values directly.
+        let values: Vec<f64> = (0..self.num_vars).map(|v| self.internal_value(v)).collect();
         for r in 0..self.num_constraints() {
-            let (implied, tols) = self.row_slack(r);
+            let (implied, tols) = self.row_slack_at(r, |v| values[v]);
             let slack = self.num_vars + r;
             let residual = match self.var_states[slack] {
                 VarState::Basic(row) => {
@@ -2080,6 +2088,9 @@ impl Solver {
     /// right-hand side. A row whose slack is basic has none here: it moves
     /// only its slack, which [`Self::check_rows`] re-derives from the row.
     fn refine(&mut self) {
+        let values: Vec<f64> = (0..self.num_total_vars())
+            .map(|v| self.internal_value(v))
+            .collect();
         let mut residuals: Vec<f64> = (0..self.num_constraints())
             .map(|r| {
                 if let VarState::Basic(_) = self.var_states[self.num_vars + r] {
@@ -2088,9 +2099,7 @@ impl Solver {
                 //guaranteed to be a valid index
                 let row = self.orig_constraints.outer_view(r).unwrap();
                 // The slack's entry, a one, is among the row's terms.
-                let terms = row
-                    .iter()
-                    .map(|(v, &coeff)| (coeff, self.internal_value(v)));
+                let terms = row.iter().map(|(v, &coeff)| (coeff, values[v]));
                 implied_slack(self.orig_rhs[r], terms).0
             })
             .collect();
