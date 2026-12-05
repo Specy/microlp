@@ -3,15 +3,16 @@
 use crate::solver::Basis;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// One open node of the search tree. Contains no solver machinery — applying
 /// `bound_changes` on top of the root bounds plus loading `basis` fully
 /// reconstructs the node's starting state.
 #[derive(Clone, Debug)]
 pub(crate) struct Node {
-    /// Bound changes from the root: one entry per branched var, its bounds
-    /// from the last branching on it, sorted by var index.
-    pub bound_changes: Vec<(usize, f64, f64)>,
+    /// Bound changes from the root: per changed var, its bounds from the
+    /// last change to it.
+    pub bound_changes: BoundChanges,
     /// Optimal basis of the parent node (dual-feasible warm start after tightening).
     pub basis: Basis,
     /// Parent's LP objective in internal (minimize) space: a lower bound on
@@ -35,64 +36,86 @@ pub(crate) struct Node {
     pub branch_frac: f64,
 }
 
-/// `changes` with `var`'s bounds set to `(lo, hi)`, replacing its entry or
-/// inserting one in var order: a child's bound changes from its parent's, so
-/// a node holds one entry per var however deep it lies. `changes` must be as
-/// a node stores them, sorted by var with one entry per var.
-pub(crate) fn with_var_bounds(
-    changes: &[(usize, f64, f64)],
-    var: usize,
-    lo: f64,
-    hi: f64,
-) -> Vec<(usize, f64, f64)> {
-    debug_assert!(
-        changes.windows(2).all(|pair| pair[0].0 < pair[1].0),
-        "bound changes out of var order or with a var twice"
-    );
-    let entry = (var, lo, hi);
-    match changes.binary_search_by_key(&var, |&(v, _, _)| v) {
-        Ok(i) => [&changes[..i], &[entry], &changes[i + 1..]].concat(),
-        Err(i) => [&changes[..i], &[entry], &changes[i..]].concat(),
+/// A node's bound changes from the root, as `(var, lo, hi)` entries in
+/// layers: its own over its parent's. The nodes below a branching share the
+/// layers above it, so an entry is held once, however many nodes inherit it.
+#[derive(Clone, Default)]
+pub(crate) struct BoundChanges(Option<Arc<Layer>>);
+
+struct Layer {
+    parent: BoundChanges,
+    /// Sorted by var, one entry per var. An entry replaces the one a layer
+    /// above holds for its var.
+    entries: Vec<(usize, f64, f64)>,
+    /// The entries held along the chain, this layer's included.
+    stored: usize,
+}
+
+impl BoundChanges {
+    /// These changes with `entries` over them: sorted by var, one entry per
+    /// var, each replacing any entry of its var here.
+    pub(crate) fn with(&self, entries: Vec<(usize, f64, f64)>) -> Self {
+        debug_assert!(
+            entries.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "bound changes out of var order or with a var twice"
+        );
+        if entries.is_empty() {
+            return self.clone();
+        }
+        Self(Some(Arc::new(Layer {
+            stored: self.stored() + entries.len(),
+            parent: self.clone(),
+            entries,
+        })))
+    }
+
+    /// The entries held along the chain, replaced ones included: what
+    /// [`Self::flatten`] reads.
+    pub(crate) fn stored(&self) -> usize {
+        self.0.as_ref().map_or(0, |layer| layer.stored)
+    }
+
+    /// One entry per changed var, the one of the lowest layer that names it,
+    /// sorted by var.
+    pub(crate) fn flatten(&self) -> Vec<(usize, f64, f64)> {
+        let mut entries = Vec::with_capacity(self.stored());
+        let mut next = &self.0;
+        while let Some(layer) = next {
+            entries.extend_from_slice(&layer.entries);
+            next = &layer.parent.0;
+        }
+        // The sort is stable: of a var's entries the lowest layer's comes
+        // first, and is the one kept.
+        entries.sort_by_key(|&(var, _, _)| var);
+        entries.dedup_by_key(|&mut (var, _, _)| var);
+        entries
+    }
+
+    /// The same changes held as one layer, nothing replaced along it.
+    pub(crate) fn collapsed(&self) -> Self {
+        Self::default().with(self.flatten())
     }
 }
 
-/// `changes` with every `(var, lo, hi)` in `updates` applied, replacing any
-/// existing entry for that var or inserting it in var order. Both slices must
-/// be sorted by strictly increasing var index (one entry per var).
-pub(crate) fn with_many_var_bounds(
-    changes: &[(usize, f64, f64)],
-    updates: &[(usize, f64, f64)],
-) -> Vec<(usize, f64, f64)> {
-    debug_assert!(
-        changes.windows(2).all(|pair| pair[0].0 < pair[1].0),
-        "bound changes out of var order or with a var twice"
-    );
-    debug_assert!(
-        updates.windows(2).all(|pair| pair[0].0 < pair[1].0),
-        "bound updates out of var order or with a var twice"
-    );
-    let mut merged = Vec::with_capacity(changes.len() + updates.len());
-    let (mut i, mut j) = (0, 0);
-    while i < changes.len() && j < updates.len() {
-        match changes[i].0.cmp(&updates[j].0) {
-            Ordering::Less => {
-                merged.push(changes[i]);
-                i += 1;
-            }
-            Ordering::Greater => {
-                merged.push(updates[j]);
-                j += 1;
-            }
-            Ordering::Equal => {
-                merged.push(updates[j]);
-                i += 1;
-                j += 1;
-            }
+impl std::fmt::Debug for BoundChanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.flatten()).finish()
+    }
+}
+
+impl Drop for Layer {
+    /// Frees the layers above that nothing else holds one by one: dropping
+    /// them through their links would recurse once per layer, and a chain
+    /// is as long as its node is deep.
+    fn drop(&mut self) {
+        let mut next = self.parent.0.take();
+        while let Some(layer) = next {
+            let Ok(mut layer) = Arc::try_unwrap(layer) else {
+                break;
+            };
+            next = layer.parent.0.take();
         }
     }
-    merged.extend_from_slice(&changes[i..]);
-    merged.extend_from_slice(&updates[j..]);
-    merged
 }
 
 /// The open nodes of a search: a list in push order, which a dive pops from
@@ -228,52 +251,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn with_var_bounds_replaces_a_vars_entry_or_inserts_it_in_var_order() {
-        let changes = [(1, 0.0, 1.0), (3, 0.0, 7.0)];
+    fn a_layer_replaces_the_entries_of_its_vars_and_adds_the_others() {
+        let root = BoundChanges::default();
+        assert_eq!(root.flatten(), vec![]);
+        assert_eq!(root.stored(), 0);
+
+        let parent = root.with(vec![(1, 0.0, 1.0), (3, 0.0, 7.0)]);
+        let child = parent.with(vec![(0, -1.0, 0.0), (3, 2.0, 5.0)]);
+        let grandchild = child.with(vec![(3, 4.0, 4.0), (5, 6.0, 9.0)]);
+        assert_eq!(parent.flatten(), vec![(1, 0.0, 1.0), (3, 0.0, 7.0)]);
         assert_eq!(
-            with_var_bounds(&changes, 3, 2.0, 5.0),
-            vec![(1, 0.0, 1.0), (3, 2.0, 5.0)]
+            child.flatten(),
+            vec![(0, -1.0, 0.0), (1, 0.0, 1.0), (3, 2.0, 5.0)]
         );
         assert_eq!(
-            with_var_bounds(&changes, 1, 1.0, 1.0),
-            vec![(1, 1.0, 1.0), (3, 0.0, 7.0)]
+            grandchild.flatten(),
+            vec![(0, -1.0, 0.0), (1, 0.0, 1.0), (3, 4.0, 4.0), (5, 6.0, 9.0)]
         );
-        assert_eq!(
-            with_var_bounds(&changes, 0, -1.0, 0.0),
-            vec![(0, -1.0, 0.0), (1, 0.0, 1.0), (3, 0.0, 7.0)]
-        );
-        assert_eq!(
-            with_var_bounds(&changes, 2, 4.0, 4.0),
-            vec![(1, 0.0, 1.0), (2, 4.0, 4.0), (3, 0.0, 7.0)]
-        );
-        assert_eq!(
-            with_var_bounds(&changes, 5, 6.0, 9.0),
-            vec![(1, 0.0, 1.0), (3, 0.0, 7.0), (5, 6.0, 9.0)]
-        );
-        assert_eq!(with_var_bounds(&[], 4, 0.0, 1.0), vec![(4, 0.0, 1.0)]);
+        assert_eq!(grandchild.stored(), 6);
+        assert_eq!(format!("{child:?}"), format!("{:?}", child.flatten()));
     }
 
     #[test]
-    fn with_many_var_bounds_matches_repeated_with_var_bounds() {
-        let changes = [(1, 0.0, 1.0), (3, 0.0, 7.0), (6, -2.0, 2.0)];
-        let updates = [
-            (0, 0.0, 0.0),
-            (3, 0.0, 0.0),
-            (4, 1.0, 0.0),
-            (6, 0.0, 0.0),
-            (8, 0.0, 0.0),
-        ];
-        let expected = updates.iter().fold(changes.to_vec(), |acc, &(v, lo, hi)| {
-            with_var_bounds(&acc, v, lo, hi)
-        });
-        assert_eq!(with_many_var_bounds(&changes, &updates), expected);
-        assert_eq!(with_many_var_bounds(&[], &updates), updates.to_vec());
-        assert_eq!(with_many_var_bounds(&changes, &[]), changes.to_vec());
+    fn no_entries_add_no_layer_and_a_collapse_keeps_the_changes() {
+        let parent = BoundChanges::default().with(vec![(2, 0.0, 1.0)]);
+        let same = parent.with(Vec::new());
+        assert!(Arc::ptr_eq(
+            parent.0.as_ref().unwrap(),
+            same.0.as_ref().unwrap()
+        ));
+
+        let deep = parent
+            .with(vec![(2, 0.0, 0.0), (4, 1.0, 3.0)])
+            .with(vec![(4, 2.0, 3.0)]);
+        let collapsed = deep.collapsed();
+        assert_eq!(deep.stored(), 4);
+        assert_eq!(collapsed.stored(), 2);
+        assert_eq!(collapsed.flatten(), deep.flatten());
+        assert_eq!(collapsed.flatten(), vec![(2, 0.0, 0.0), (4, 2.0, 3.0)]);
+    }
+
+    /// Two children of a branching hold the layers above it once, and a
+    /// chain far longer than the stack is deep is read and freed.
+    #[test]
+    fn layers_are_shared_and_a_long_chain_is_freed() {
+        let base = BoundChanges::default().with(vec![(0, 0.0, 1.0), (1, 0.0, 1.0)]);
+        let (down, up) = (
+            base.with(vec![(2, 0.0, 0.0)]),
+            base.with(vec![(2, 1.0, 1.0)]),
+        );
+        let parent_of = |changes: &BoundChanges| changes.0.as_ref().unwrap().parent.0.clone();
+        assert!(Arc::ptr_eq(
+            &parent_of(&down).unwrap(),
+            &parent_of(&up).unwrap()
+        ));
+
+        let mut chain = BoundChanges::default();
+        for level in 0..1_000_000 {
+            chain = chain.with(vec![(level % 3, level as f64, level as f64)]);
+        }
+        assert_eq!(chain.stored(), 1_000_000);
+        assert_eq!(
+            chain.flatten(),
+            vec![
+                (0, 999_999.0, 999_999.0),
+                (1, 999_997.0, 999_997.0),
+                (2, 999_998.0, 999_998.0)
+            ]
+        );
+        drop(chain);
     }
 
     fn node(lp_bound: f64, depth: u32) -> Node {
         Node {
-            bound_changes: Vec::new(),
+            bound_changes: BoundChanges::default(),
             basis: Basis(Vec::new()),
             lp_bound,
             lattice_bound: lp_bound,

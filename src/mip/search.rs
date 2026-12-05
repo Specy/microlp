@@ -1,7 +1,7 @@
 //! The search itself: visiting, branching, warm-starting and pruning nodes,
 //! and the loop that drives them until a termination reason is proven.
 
-use super::node::{with_many_var_bounds, with_var_bounds, Node};
+use super::node::{BoundChanges, Node};
 use super::params;
 use super::sos::{self, Point, Split};
 use super::state::{Incumbent, MipState};
@@ -11,7 +11,6 @@ use super::{
 };
 use crate::solver::check_deadline;
 use crate::{Error, StopReason, VarDomain};
-use std::borrow::Cow;
 
 /// Validate and adopt the solver's current point, as the engine computed it:
 /// every bound and row of the model (the rows presolve dropped or rewrote
@@ -176,7 +175,7 @@ fn node_objective(state: &MipState) -> Result<f64, Error> {
 /// engine's error, with the solver untouched too, for a basis or a bound it
 /// refuses.
 fn enter_node(state: &mut MipState, node: &Node, warm: bool) -> Result<bool, Error> {
-    let target = &node.bound_changes;
+    let target = node.bound_changes.flatten();
     if target.iter().any(|&(_, lo, hi)| lo > hi) {
         return Ok(false);
     }
@@ -204,7 +203,7 @@ fn enter_node(state: &mut MipState, node: &Node, warm: bool) -> Result<bool, Err
             result => result?,
         }
     }
-    state.applied.clone_from(target);
+    state.applied = target;
     Ok(true)
 }
 
@@ -212,14 +211,17 @@ fn enter_node(state: &mut MipState, node: &Node, warm: bool) -> Result<bool, Err
 /// children start from the parent's bounds less the values its reduced costs
 /// rule out under the incumbent (`reduced_costs::tightened_bounds`), which
 /// leaves the solver's vertex where it is: each such var sits at the bound
-/// it keeps.
+/// it keeps. They share those bounds as layers (`BoundChanges`); a chain
+/// that holds more than twice the entries one layer would is made one first,
+/// so that reading a node's bounds stays within twice its changed vars.
 fn branch(state: &mut MipState, parent: &Node, decision: Branch) {
     let tightened = reduced_costs::tightened_bounds(state);
-    let bound_changes = if tightened.is_empty() {
-        Cow::Borrowed(&parent.bound_changes[..])
-    } else {
-        Cow::Owned(with_many_var_bounds(&parent.bound_changes, &tightened))
-    };
+    // `applied` is the parent's bounds, one entry per var.
+    let changed_vars = state.applied.len() + tightened.len();
+    let mut bound_changes = parent.bound_changes.with(tightened);
+    if bound_changes.stored() > 2 * changed_vars {
+        bound_changes = bound_changes.collapsed();
+    }
     match decision {
         Branch::Var(var) => branch_var(state, &bound_changes, parent.depth, var),
         Branch::Sos(split) => branch_sos(state, &bound_changes, parent.depth, split),
@@ -233,11 +235,11 @@ fn branch(state: &mut MipState, parent: &Node, decision: Branch) {
 /// produces crossed bounds and is pruned immediately without pushing a dead
 /// node onto the open list. The children carry no branch var: a pseudocost
 /// is a per-var statistic, and a set fixing moves several vars.
-fn branch_sos(state: &mut MipState, bound_changes: &[(usize, f64, f64)], depth: u32, split: Split) {
+fn branch_sos(state: &mut MipState, bound_changes: &BoundChanges, depth: u32, split: Split) {
     let z = state.solver.cur_obj_val;
     let lattice_bound = state.lattice_bound(z);
     let solver = &state.solver;
-    let fix_to_zero = |members: &[usize]| -> Option<Vec<(usize, f64, f64)>> {
+    let fix_to_zero = |members: &[usize]| -> Option<BoundChanges> {
         debug_assert!(
             !members.is_empty(),
             "a set split fixes a free member on each side"
@@ -252,7 +254,7 @@ fn branch_sos(state: &mut MipState, bound_changes: &[(usize, f64, f64)], depth: 
             updates.push((v, nlo, nhi));
         }
         updates.sort_unstable_by_key(|&(v, _, _)| v);
-        Some(with_many_var_bounds(bound_changes, &updates))
+        Some(bound_changes.with(updates))
     };
     let left_changes = fix_to_zero(&split.left_zero);
     let right_changes = fix_to_zero(&split.right_zero);
@@ -302,7 +304,7 @@ fn branch_sos(state: &mut MipState, bound_changes: &[(usize, f64, f64)], depth: 
 
 /// Branch on `var` at the solver's current (just solved) optimum: push the two
 /// children carrying the parent's basis, objective bound and lattice bound.
-fn branch_var(state: &mut MipState, bound_changes: &[(usize, f64, f64)], depth: u32, var: usize) {
+fn branch_var(state: &mut MipState, bound_changes: &BoundChanges, depth: u32, var: usize) {
     let z = state.solver.cur_obj_val;
     let lattice_bound = state.lattice_bound(z);
     let val = state.solver.get_value(var);
@@ -334,7 +336,7 @@ fn branch_var(state: &mut MipState, bound_changes: &[(usize, f64, f64)], depth: 
     let basis = state.solver.snapshot_basis();
 
     let down_node = Node {
-        bound_changes: with_var_bounds(bound_changes, var, lo, floor),
+        bound_changes: bound_changes.with(vec![(var, lo, floor)]),
         basis: basis.clone(),
         lp_bound: z,
         lattice_bound,
@@ -345,7 +347,7 @@ fn branch_var(state: &mut MipState, bound_changes: &[(usize, f64, f64)], depth: 
         branch_frac: f_down,
     };
     let up_node = Node {
-        bound_changes: with_var_bounds(bound_changes, var, floor + 1.0, hi),
+        bound_changes: bound_changes.with(vec![(var, floor + 1.0, hi)]),
         basis,
         lp_bound: z,
         lattice_bound,
@@ -606,7 +608,7 @@ fn initialize_root(
 
     let objective = node_objective(state)?;
     let root = Node {
-        bound_changes: Vec::new(),
+        bound_changes: BoundChanges::default(),
         basis: state.solver.snapshot_basis(),
         lp_bound: objective,
         lattice_bound: state.lattice_bound(objective),

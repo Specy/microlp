@@ -73,7 +73,7 @@ Three principles shape everything:
 | `src/mip/search.rs` | The search itself: node visits, warm starts, branching, pruning, and the outer search loop. |
 | `src/mip/state.rs` | `MipState` (the complete, resumable search state) and `MipRun`. |
 | `src/mip/options.rs` | The public option and report types: `SolveOptions`, `ResumeOptions`, `Tolerances`, `Stats`, `SolutionStatus`, `TerminationReason`. |
-| `src/mip/node.rs` | `Node` (plain-data tree node), `OpenNodes` (push-order list + bound index), and `with_var_bounds` / `with_many_var_bounds` (a child's bound changes from its parent's). |
+| `src/mip/node.rs` | `Node` (plain-data tree node), `BoundChanges` (a node's bound changes, layered over its parent's and shared along the tree), and `OpenNodes` (push-order list + bound index). |
 | `src/mip/sos.rs` | Special ordered sets (`SosSet`, SOS1/SOS2 satisfaction, most-violated selection, Beale–Tomlin splits, §5.5b). |
 | `src/mip/lattice.rs` | `ObjectiveLattice`: the values the objective takes at integral points where it lies on a lattice, and the integral bound pruning rounds a node's bound up to (§5.5). |
 | `src/mip/reduced_costs.rs` | Reduced-cost tightening: the values of its integer vars that a node's optimum and the incumbent rule out for its children (§5.5a). |
@@ -368,7 +368,7 @@ is priced like any other.
 ```rust
 // A tree node is PLAIN DATA — no solver machinery anywhere:
 Node {
-    bound_changes: Vec<(var, lo, hi)>, // one entry per branched var, sorted by var
+    bound_changes: BoundChanges,       // (var, lo, hi) per changed var, in shared layers
     basis: Basis,                      // the PARENT's optimal basis (warm start)
     lp_bound: f64,                     // parent's LP objective: a lower bound on this
                                        // node's points up to the vertex freedom (§7.1)
@@ -383,8 +383,17 @@ Node {
 Reconstructing any node's starting state = apply its `bound_changes` on top of the root
 bounds, load its `basis`, reoptimize. That is the whole trick: because nodes carry no live
 state, they are trivially storable, resumable, and cheap (a basis is `num_total_vars`
-bytes; a bound-change list holds at most one entry per var however deep the node, since a
-child sets the entry of each var it branches on).
+bytes).
+
+`BoundChanges` holds the changes as layers: a node's own entries over its parent's, linked
+by a shared pointer, an entry replacing the one a layer above holds for its var. The nodes
+below a branching share the layers above it, so an entry is held once however many nodes
+inherit it, and a child adds only what its branching changes. `flatten` reads a chain into
+one entry per changed var, sorted by var, which is what `enter_node` applies and `applied`
+keeps. A var changed again and again (a general integer branched at every level) leaves its
+replaced entries along the chain, so `branch` makes a chain that holds more than twice the
+entries one layer would into one layer (`collapsed`): reading a node stays within twice its
+changed vars however deep it lies. A chain is freed link by link, not by recursion.
 
 The optional branch variable is a correctness distinction: the root and SOS children have no
 single-variable branch and therefore must never record a pseudocost observation. Every
@@ -646,7 +655,7 @@ and the children's range for the var ends before them.
 
 - The var sits at the bound it keeps, so the vertex, the basis the children start from and
   their stored bounds are untouched; only `bound_changes` gains an entry per tightened var,
-  which the whole subtree inherits (a set branching that fixes the var writes its own entry
+  which the whole subtree inherits (a set branching that fixes the var lays its own entry
   over it, from the bounds in the solver, which keeps more). A later, better incumbent only
   lowers the cutoff, so an entry stays valid.
 - The step is computed as `ceil((cutoff − bound) / c)` and then checked: it counts only if
@@ -659,9 +668,8 @@ and the children's range for the var ends before them.
   incumbent beyond `ε`, up to the round-off of the other vars' reduced costs, which the dual
   slack does not count, as for the integral bound. Nothing is rounded up, so a round-off in
   `bound` moves the claim by that round-off and no more.
-- *What it costs*: a node's `bound_changes` holds an entry per tightened var, 24 bytes each,
-  where its basis holds a byte per var, so on a model with many integer vars the open list
-  takes several times the memory it took.
+- *What it costs*: the tightened entries of a branching, 24 bytes each, are one layer that
+  its two children and everything below them share (§4), so they are held once.
 
 ### 5.5b Special ordered sets (`src/mip/sos.rs`)
 
@@ -698,8 +706,8 @@ the counted nonzero members at positions `a..=b` and the weighted mean of their 
 choosing `r` (or the span midpoint `a + (b - a) / 2` for an SOS1 whose weights across `a..=b`
 are all equal), SOS1 takes `a ≤ r < b` (left zeroes `> r`, right `≤ r`), SOS2 `a < r < b`
 (left zeroes `> r`, right `< r`, `r` free in both): the left child zeroes `b`, the right `a`,
-so both exclude the point. `branch_sos` merges the zeroed members into the parent's bound
-changes in one linear pass (`with_many_var_bounds`) and dives first into the surviving child
+so both exclude the point. `branch_sos` lays the zeroed members over the parent's bound
+changes as one layer per child and dives first into the surviving child
 that keeps more of the current point's mass (`left_mass >= right_mass`). Integer branching
 keeps priority because set children record no
 pseudocost. Picking the first violated set instead made the tree grow with the number of
@@ -1735,7 +1743,8 @@ If you change ANYTHING in the solver, the default suite tier is the first thing 
 per branch (matrix rebuild + LU refactorization + a new slack column at every node) and
 stores solver clones per tree node. This design's per-node cost is: one bound change + a short
 warm-started dual simplex (dive), or one basis refactorization (jump); per-node memory is a
-basis snapshot + a bound list of at most one entry per var. Pseudocost branching uses
+basis snapshot + the bound changes its own branching adds, the rest shared with the nodes
+around it (§4). Pseudocost branching uses
 observed child degradation to shrink the tree while preserving the same node-state
 representation.
 
@@ -1764,8 +1773,8 @@ The current seams give node propagation, root cuts, and incumbent dives a specif
   to round-off, every point within the engine's box with its integer vars exactly integral)
   and decide against the tolerance contract the way the existing ones do (§7.4).
 - **Node propagation.** Propagation belongs inside `visit_node`, after target bounds are
-  applied and before `solve_node_lp`. Deduced bounds must be stored on the `Node` (as the
-  var's one entry, `with_var_bounds`) so children inherit them, and `state.applied` must
+  applied and before `solve_node_lp`. Deduced bounds must be stored on the `Node` (as a
+  layer of its `BoundChanges`) so children inherit them, and `state.applied` must
   mirror every partial tightening even when a contradiction prunes the node. The activity
   arithmetic and its tolerance rules already live in `src/presolve/`.
 - **More reduced-cost tightening.** Children are tightened where their parent branches

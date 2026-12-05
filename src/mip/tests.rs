@@ -183,14 +183,19 @@ fn a_deep_search_stores_one_bound_change_per_var_in_each_node() {
         "the search should branch each var again and again"
     );
     for node in run.state.open.iter() {
-        let changes = &node.bound_changes;
+        let changes = node.bound_changes.flatten();
         assert!(
             changes.len() <= 2,
-            "a node should hold at most one entry per var"
+            "a node should have at most one entry per var"
         );
         assert!(
             changes.windows(2).all(|pair| pair[0].0 < pair[1].0),
             "a node's entries should be in var order, one per var"
+        );
+        // Its parent's chain, at most twice the two vars, and its own entry.
+        assert!(
+            node.bound_changes.stored() <= 5,
+            "a node should hold no more than twice its changed vars above its own entry"
         );
     }
 }
@@ -479,7 +484,7 @@ fn a_node_put_back_leaves_the_open_list_as_before_its_pop() {
     let basis = state.solver.snapshot_basis();
     for (depth, lp_bound) in [3.0, 1.0, 2.0, 1.0, 5.0].into_iter().enumerate() {
         state.open.push(Node {
-            bound_changes: Vec::new(),
+            bound_changes: Default::default(),
             basis: basis.clone(),
             lp_bound,
             lattice_bound: lp_bound,
@@ -1261,7 +1266,7 @@ fn reduced_costs_tighten_the_children_under_an_incumbent() {
         .state
         .open
         .iter()
-        .map(|node| node.bound_changes.clone())
+        .map(|node| node.bound_changes.flatten())
         .collect();
     children.sort_by(|x, y| x[0].1.total_cmp(&y[0].1));
     assert_eq!(
@@ -1271,6 +1276,13 @@ fn reduced_costs_tighten_the_children_under_an_incumbent() {
             [&[(0, 2.0, 3.0)], &tightened[..]].concat(),
         ]
     );
+
+    // The two hold the tightened entries once, each with its own on top.
+    assert!(run
+        .state
+        .open
+        .iter()
+        .all(|node| node.bound_changes.stored() == 4));
 
     let reason = resume_run(&mut run.state, ResumeOptions::default()).unwrap();
     assert_eq!(reason, TerminationReason::ProvenOptimal);
@@ -1295,7 +1307,7 @@ fn reduced_costs_tighten_nothing_without_an_incumbent() {
         .state
         .open
         .iter()
-        .all(|node| node.bound_changes.len() == 1));
+        .all(|node| node.bound_changes.stored() == 1));
 }
 
 /// The bound a step is measured from is the LP objective less the vertex's
