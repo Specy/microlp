@@ -883,7 +883,9 @@ impl Solver {
         }
         // The slack basis has zero multipliers: a reduced cost is the
         // objective coefficient.
-        res.refresh_dual_tols(&vec![0.0; num_constraints]);
+        for var in 0..res.num_total_vars() {
+            res.dual_tols[var] = dual_tol(res.orig_obj_coeffs[var].abs(), res.dual_unit(var));
+        }
 
         debug!(
             "initialized solver: vars: {}, constraints: {}, primal feasible: {}, dual feasible: {}, nnz: {}",
@@ -1124,19 +1126,25 @@ impl Solver {
         tols
     }
 
-    /// Re-derive every reduced-cost tolerance from the magnitudes of the
-    /// terms `c_j - sum_i a_ij y_i` was computed from (see [`dual_tol`]).
-    fn refresh_dual_tols(&mut self, multipliers: &[f64]) {
-        for var in 0..self.num_total_vars() {
-            //guaranteed to be a valid index
-            let col = self.orig_constraints_csc.outer_view(var).unwrap();
-            let magnitude = self.orig_obj_coeffs[var].abs()
-                + col
-                    .iter()
-                    .map(|(r, coeff)| (coeff * multipliers[r]).abs())
-                    .sum::<f64>();
-            self.dual_tols[var] = dual_tol(magnitude, self.dual_unit(var));
+    /// The reduced cost `c_j - sum_i a_ij y_i` of `var` under the costs the
+    /// simplex works with and the multipliers `y`, and its tolerance, from
+    /// the magnitudes of the terms it was computed from ([`dual_tol`]): one
+    /// pass over the var's column.
+    fn reduced_cost(&self, var: usize, multipliers: &[f64]) -> (f64, f64) {
+        //guaranteed to be a valid index
+        let col = self.orig_constraints_csc.outer_view(var).unwrap();
+        // From `-0.0`, the sum of no terms, which keeps the sign of a zero.
+        let (mut dot_prod, mut abs_sum) = (-0.0, 0.0);
+        for (r, &coeff) in col.iter() {
+            let term = coeff * multipliers[r];
+            dot_prod += term;
+            abs_sum += term.abs();
         }
+        let magnitude = self.orig_obj_coeffs[var].abs() + abs_sum;
+        (
+            self.cost_in_force(var) - dot_prod,
+            dual_tol(magnitude, self.dual_unit(var)),
+        )
     }
 
     /// The first row that `values` (one entry per structural var, user units)
@@ -5294,13 +5302,16 @@ impl Solver {
         self.nb_var_obj_coeffs.clear();
         for c in 0..self.nb_vars.len() {
             let var = self.nb_vars[c];
-            //guaranteed to be a valid index
-            let col = self.orig_constraints_csc.outer_view(var).unwrap();
-            let dot_prod: f64 = col.iter().map(|(r, val)| val * multipliers[r]).sum();
-            self.nb_var_obj_coeffs
-                .push(self.cost_in_force(var) - dot_prod);
+            let (reduced_cost, tol) = self.reduced_cost(var, multipliers);
+            self.nb_var_obj_coeffs.push(reduced_cost);
+            self.dual_tols[var] = tol;
         }
-        self.refresh_dual_tols(multipliers);
+        // A basic var has no reduced cost, but leaves the basis with the
+        // tolerance of this vertex.
+        for r in 0..self.basic_vars.len() {
+            let var = self.basic_vars[r];
+            self.dual_tols[var] = self.reduced_cost(var, multipliers).1;
+        }
 
         self.cur_obj_val = self.exact_obj_val();
         self.reduced_costs_dirty = false;
