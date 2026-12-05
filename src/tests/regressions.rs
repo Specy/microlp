@@ -1650,12 +1650,11 @@ pub(crate) mod regression_tests {
     ///   `[-3, 0]`, `y` in `[-6, -5]` and `z` in `[-6, 5]`. The optimum is
     ///   `-1.6e308` at `(0, -6, 5)`; the answer was `-1.65e308` at
     ///   `(-2, -5, 0)`, as optimal.
-    /// - `max 5e306 (11x - 13y + 5z)` s.t. `-3x + 3y - z >= 2`,
-    ///   `x - 3y + 3z <= -6.5` and `-2y + 2z <= -1.5`, integers `x` in
-    ///   `[-1, 2]`, `y` in `[-2, 3]` and `z` in `[-5, -2]`. The root LP's
+    /// - `max 5e306 (-10x + 11y + 2z)` s.t. `x - y - 2z <= 9.5`,
+    ///   `3x - 2y + 2z >= 5` and `2x - 3y - z >= 3`, integers `x` in
+    ///   `[2, 4]`, `y` in `[1, 3]` and `z` in `[-1, 5]`. The root LP's
     ///   objective is finite and a later node's is not. The optimum is
-    ///   `-5e307` at `(-1, -2, -5)`; the answer was `-6e307` at
-    ///   `(0, -1, -5)`, as optimal.
+    ///   `-9.5e307` at `(3, 1, 0)`.
     #[test]
     fn a_node_whose_objective_overflows_is_an_internal_error() {
         let mut terms = Problem::new(OptimizationDirection::Maximize);
@@ -1675,12 +1674,12 @@ pub(crate) mod regression_tests {
         at_the_root.add_constraint([(x, -3.0), (z, 2.0)], ComparisonOp::Ge, 5.5);
         at_the_root.add_constraint([(x, 1.0), (y, -3.0), (z, -1.0)], ComparisonOp::Ge, 13.0);
         let mut below_the_root = Problem::new(OptimizationDirection::Maximize);
-        let x = below_the_root.add_integer_var(5.5e307, (-1.0, 2.0));
-        let y = below_the_root.add_integer_var(-6.5e307, (-2.0, 3.0));
-        let z = below_the_root.add_integer_var(2.5e307, (-5.0, -2.0));
-        below_the_root.add_constraint([(x, -3.0), (y, 3.0), (z, -1.0)], ComparisonOp::Ge, 2.0);
-        below_the_root.add_constraint([(x, 1.0), (y, -3.0), (z, 3.0)], ComparisonOp::Le, -6.5);
-        below_the_root.add_constraint([(y, -2.0), (z, 2.0)], ComparisonOp::Le, -1.5);
+        let x = below_the_root.add_integer_var(-5e307, (2.0, 4.0));
+        let y = below_the_root.add_integer_var(5.5e307, (1.0, 3.0));
+        let z = below_the_root.add_integer_var(1e307, (-1.0, 5.0));
+        below_the_root.add_constraint([(x, 1.0), (y, -1.0), (z, -2.0)], ComparisonOp::Le, 9.5);
+        below_the_root.add_constraint([(x, 3.0), (y, -2.0), (z, 2.0)], ComparisonOp::Ge, 5.0);
+        below_the_root.add_constraint([(x, 2.0), (y, -3.0), (z, -1.0)], ComparisonOp::Ge, 3.0);
         let problems = [
             ("terms", &terms),
             ("sum", &sum),
@@ -1703,6 +1702,46 @@ pub(crate) mod regression_tests {
                     got.map(|outcome| outcome.solution().map(|s| s.objective()))
                 );
             }
+        }
+    }
+
+    /// `max 5e306 (11x - 13y + 5z)` s.t. `-3x + 3y - z >= 2`,
+    /// `x - 3y + 3z <= -6.5` and `-2y + 2z <= -1.5`, integers `x` in
+    /// `[-1, 2]`, `y` in `[-2, 3]` and `z` in `[-5, -2]`: the optimum is
+    /// `-5e307` at `(-1, -2, -5)`, found without a node whose objective
+    /// overflows. The answer was `-6e307` at `(0, -1, -5)`, as optimal, read
+    /// off a node whose objective had overflowed.
+    #[test]
+    fn an_optimum_near_the_overflow_is_found_where_no_node_overflows() {
+        let mut problem = Problem::new(OptimizationDirection::Maximize);
+        let x = problem.add_integer_var(5.5e307, (-1.0, 2.0));
+        let y = problem.add_integer_var(-6.5e307, (-2.0, 3.0));
+        let z = problem.add_integer_var(2.5e307, (-5.0, -2.0));
+        problem.add_constraint([(x, -3.0), (y, 3.0), (z, -1.0)], ComparisonOp::Ge, 2.0);
+        problem.add_constraint([(x, 1.0), (y, -3.0), (z, 3.0)], ComparisonOp::Le, -6.5);
+        problem.add_constraint([(y, -2.0), (z, 2.0)], ComparisonOp::Le, -1.5);
+        for presolve in [true, false] {
+            let options = crate::SolveOptions {
+                presolve,
+                ..crate::SolveOptions::default()
+            };
+            let outcome = problem.solve_with(options).unwrap();
+            let solution = outcome.solution().unwrap();
+            assert_eq!(
+                solution.status(),
+                crate::SolutionStatus::Optimal,
+                "presolve {presolve}"
+            );
+            assert_eq!(
+                [solution[x], solution[y], solution[z]],
+                [-1.0, -2.0, -5.0],
+                "presolve {presolve}"
+            );
+            assert!(
+                (solution.objective() / -5e307 - 1.0).abs() < 1e-12,
+                "presolve {presolve}: objective {:e}",
+                solution.objective()
+            );
         }
     }
 

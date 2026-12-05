@@ -148,6 +148,11 @@ pub(crate) struct Activity {
     pub(crate) slack_l: f64,
     /// The same at the maximum-activity corner, beyond `u`.
     pub(crate) slack_u: f64,
+    /// The widest range of a term over the box, infinite where a bound is:
+    /// no bound the row implies on a var is tighter than the var's own
+    /// unless this exceeds the room between a side and the corner it is
+    /// read against.
+    pub(crate) widest: f64,
 }
 
 /// The bound a row implies on one of its vars ([`Activity::implied`]).
@@ -254,6 +259,7 @@ impl Activity {
             abs_u: 0.0,
             slack_l: 0.0,
             slack_u: 0.0,
+            widest: 0.0,
         };
         // Summed compensated: the round-off of the sums is then that of
         // their terms, whatever the length of the row.
@@ -276,6 +282,7 @@ impl Activity {
             // its coefficient is positive, at its upper bound otherwise.
             act.slack_l += a.abs() * bound_tol(v, a < 0.0);
             act.slack_u += a.abs() * bound_tol(v, a > 0.0);
+            act.widest = act.widest.max(cmax - cmin);
         }
         act.l = l.value();
         act.u = u.value();

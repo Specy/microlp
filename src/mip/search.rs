@@ -166,19 +166,60 @@ fn node_objective(state: &MipState) -> Result<f64, Error> {
     Ok(objective)
 }
 
-/// Bring the solver to `node`: its bounds, and its basis unless the solver
-/// holds its parent's optimum (`warm`), where only the bounds change. Each var
-/// in `applied` that the node has no entry for returns to its root bounds, and
-/// every entry of the node is set, also one already in force, which drops any
-/// widening a previous solve left on it (`Solver::set_var_bounds`). Returns
-/// false (node pruned, solver untouched) if the node's bounds cross, and the
-/// engine's error, with the solver untouched too, for a basis or a bound it
-/// refuses.
-fn enter_node(state: &mut MipState, node: &Node, warm: bool) -> Result<bool, Error> {
-    let target = node.bound_changes.flatten();
-    if target.iter().any(|&(_, lo, hi)| lo > hi) {
-        return Ok(false);
+/// The bounds `node` is solved under, one entry per changed var, sorted by
+/// var: its own with those its rows imply under them (`Propagator::run`),
+/// which become a layer of its `bound_changes` for its children to inherit.
+/// `None` where its bounds cross: the node is pruned, the solver untouched.
+pub(super) fn node_bounds(state: &mut MipState, node: &mut Node) -> Option<Vec<(usize, f64, f64)>> {
+    let bounds = node.bound_changes.flatten();
+    if bounds.iter().any(|&(_, lo, hi)| lo > hi) {
+        return None;
     }
+    let fresh = node.bound_changes.lowest_vars(node.fresh_layers);
+    let implied = state.propagator.run(&state.root_bounds, &bounds, &fresh);
+    // Read once: a node put back and visited again is solved under the same
+    // bounds.
+    node.fresh_layers = 0;
+    if implied.is_empty() {
+        return Some(bounds);
+    }
+    let bounds = overlaid(bounds, &implied);
+    node.bound_changes = node.bound_changes.with(implied);
+    Some(bounds)
+}
+
+/// `bounds` with the entries of `over` in place of, or beside, its own: both
+/// sorted by var, one entry per var, as is the result.
+pub(super) fn overlaid(
+    bounds: Vec<(usize, f64, f64)>,
+    over: &[(usize, f64, f64)],
+) -> Vec<(usize, f64, f64)> {
+    let mut merged = Vec::with_capacity(bounds.len() + over.len());
+    let mut own = bounds.into_iter().peekable();
+    for entry in over {
+        while let Some(before) = own.next_if(|own| own.0 < entry.0) {
+            merged.push(before);
+        }
+        own.next_if(|own| own.0 == entry.0);
+        merged.push(*entry);
+    }
+    merged.extend(own);
+    merged
+}
+
+/// Bring the solver to `node`, whose bounds are `target` (`node_bounds`):
+/// its bounds, and its basis unless the solver holds its parent's optimum
+/// (`warm`), where only the bounds change. Each var in `applied` that the
+/// node has no entry for returns to its root bounds, and every entry of the
+/// node is set, also one already in force, which drops any widening a
+/// previous solve left on it (`Solver::set_var_bounds`). The engine's error,
+/// with the solver untouched, for a basis or a bound it refuses.
+fn enter_node(
+    state: &mut MipState,
+    node: &Node,
+    target: Vec<(usize, f64, f64)>,
+    warm: bool,
+) -> Result<(), Error> {
     let root_bounds = &state.root_bounds;
     let resets = state
         .applied
@@ -204,7 +245,7 @@ fn enter_node(state: &mut MipState, node: &Node, warm: bool) -> Result<bool, Err
         }
     }
     state.applied = target;
-    Ok(true)
+    Ok(())
 }
 
 /// Branch at the solver's current (just solved) optimum, `parent`'s. The
@@ -212,20 +253,38 @@ fn enter_node(state: &mut MipState, node: &Node, warm: bool) -> Result<bool, Err
 /// rule out under the incumbent (`reduced_costs::tightened_bounds`), which
 /// leaves the solver's vertex where it is: each such var sits at the bound
 /// it keeps. They share those bounds as layers (`BoundChanges`); a chain
-/// that holds more than twice the entries one layer would is made one first,
-/// so that reading a node's bounds stays within twice its changed vars.
+/// that would hold more than twice the entries one layer would is made one
+/// first, so that reading a node's bounds stays within three times its
+/// changed vars (the node adds its own entry and the bounds its rows
+/// imply), and before the tightened bounds are added to it, so that a
+/// child's fresh layers are its lowest ones (`Node::fresh_layers`).
 fn branch(state: &mut MipState, parent: &Node, decision: Branch) {
     let tightened = reduced_costs::tightened_bounds(state);
     // `applied` is the parent's bounds, one entry per var.
     let changed_vars = state.applied.len() + tightened.len();
-    let mut bound_changes = parent.bound_changes.with(tightened);
-    if bound_changes.stored() > 2 * changed_vars {
-        bound_changes = bound_changes.collapsed();
+    let mut inherited = parent.bound_changes.clone();
+    if inherited.stored() + tightened.len() > 2 * changed_vars {
+        inherited = inherited.collapsed();
     }
+    // A child's own entry, and the tightened bounds where there are any.
+    let fresh_layers = 1 + u8::from(!tightened.is_empty());
+    let children = Children {
+        bound_changes: inherited.with(tightened),
+        depth: parent.depth + 1,
+        fresh_layers,
+    };
     match decision {
-        Branch::Var(var) => branch_var(state, &bound_changes, parent.depth, var),
-        Branch::Sos(split) => branch_sos(state, &bound_changes, parent.depth, split),
+        Branch::Var(var) => branch_var(state, &children, var),
+        Branch::Sos(split) => branch_sos(state, &children, split),
     }
+}
+
+/// What the children of a branching share.
+struct Children {
+    /// The bounds they start from, each adding its own entry.
+    bound_changes: BoundChanges,
+    depth: u32,
+    fresh_layers: u8,
 }
 
 /// Split a violated special ordered set: each child fixes one side of the
@@ -235,7 +294,7 @@ fn branch(state: &mut MipState, parent: &Node, decision: Branch) {
 /// produces crossed bounds and is pruned immediately without pushing a dead
 /// node onto the open list. The children carry no branch var: a pseudocost
 /// is a per-var statistic, and a set fixing moves several vars.
-fn branch_sos(state: &mut MipState, bound_changes: &BoundChanges, depth: u32, split: Split) {
+fn branch_sos(state: &mut MipState, children: &Children, split: Split) {
     let z = state.solver.cur_obj_val;
     let lattice_bound = state.lattice_bound(z);
     let solver = &state.solver;
@@ -254,7 +313,7 @@ fn branch_sos(state: &mut MipState, bound_changes: &BoundChanges, depth: u32, sp
             updates.push((v, nlo, nhi));
         }
         updates.sort_unstable_by_key(|&(v, _, _)| v);
-        Some(bound_changes.with(updates))
+        Some(children.bound_changes.with(updates))
     };
     let left_changes = fix_to_zero(&split.left_zero);
     let right_changes = fix_to_zero(&split.right_zero);
@@ -274,11 +333,12 @@ fn branch_sos(state: &mut MipState, bound_changes: &BoundChanges, depth: u32, sp
         basis,
         lp_bound: z,
         lattice_bound,
-        depth: depth + 1,
+        depth: children.depth,
         parent_id: id,
         branch_var: None,
         branch_up: false,
         branch_frac: 1.0,
+        fresh_layers: children.fresh_layers,
     };
 
     // Dive first into the surviving child that keeps more of the current
@@ -304,7 +364,7 @@ fn branch_sos(state: &mut MipState, bound_changes: &BoundChanges, depth: u32, sp
 
 /// Branch on `var` at the solver's current (just solved) optimum: push the two
 /// children carrying the parent's basis, objective bound and lattice bound.
-fn branch_var(state: &mut MipState, bound_changes: &BoundChanges, depth: u32, var: usize) {
+fn branch_var(state: &mut MipState, children: &Children, var: usize) {
     let z = state.solver.cur_obj_val;
     let lattice_bound = state.lattice_bound(z);
     let val = state.solver.get_value(var);
@@ -336,26 +396,28 @@ fn branch_var(state: &mut MipState, bound_changes: &BoundChanges, depth: u32, va
     let basis = state.solver.snapshot_basis();
 
     let down_node = Node {
-        bound_changes: bound_changes.with(vec![(var, lo, floor)]),
+        bound_changes: children.bound_changes.with(vec![(var, lo, floor)]),
         basis: basis.clone(),
         lp_bound: z,
         lattice_bound,
-        depth: depth + 1,
+        depth: children.depth,
         parent_id: id,
         branch_var: Some(var),
         branch_up: false,
         branch_frac: f_down,
+        fresh_layers: children.fresh_layers,
     };
     let up_node = Node {
-        bound_changes: bound_changes.with(vec![(var, floor + 1.0, hi)]),
+        bound_changes: children.bound_changes.with(vec![(var, floor + 1.0, hi)]),
         basis,
         lp_bound: z,
         lattice_bound,
-        depth: depth + 1,
+        depth: children.depth,
         parent_id: id,
         branch_var: Some(var),
         branch_up: true,
         branch_frac: 1.0 - f_down,
+        fresh_layers: children.fresh_layers,
     };
 
     // Estimate-ordered dive: push the child with the LARGER estimated degradation
@@ -617,6 +679,7 @@ fn initialize_root(
         branch_var: None,
         branch_up: false,
         branch_frac: 1.0,
+        fresh_layers: 0,
     };
     let int_tol = state.options.int_tol;
     if is_candidate(state, domains, int_tol) {
@@ -645,12 +708,17 @@ enum NodeVisit {
 }
 
 /// Reconstruct and process one node selected by the outer search policy.
-fn visit_node(state: &mut MipState, node: Node, domains: &[VarDomain]) -> Result<NodeVisit, Error> {
+fn visit_node(
+    state: &mut MipState,
+    mut node: Node,
+    domains: &[VarDomain],
+) -> Result<NodeVisit, Error> {
     let warm = state.last_solved_id == Some(node.parent_id);
-    if !enter_node(state, &node, warm)? {
+    let Some(target) = node_bounds(state, &mut node) else {
         state.diving = false;
         return Ok(NodeVisit::Pruned);
-    }
+    };
+    enter_node(state, &node, target, warm)?;
 
     match solve_node_lp(state)? {
         NodeLp::Solved => {}

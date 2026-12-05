@@ -51,3 +51,18 @@ pub(crate) const GAP_DENOM_GUARD: f64 = 1e-10;
 /// this constant only forgives noise in the hint value itself, never a real
 /// out-of-bounds input.
 pub(crate) const HINT_BOUNDS_SLACK: f64 = 1e-9;
+
+/// The least part of an integer var's range (its bounds in force, infinite
+/// where one is) that a bound implied by its rows must remove to be put in
+/// force by node propagation (`super::propagate`). A var of range up to
+/// `1 / PROPAGATION_MIN_STEP` takes every unit step. On a wider one, a bound
+/// that moves a unit at a node gains nothing over the LP, and where the LP
+/// then holds the var at that bound, its reduced cost within the dual
+/// tolerance, the next node moves it one more unit: a search as long as the
+/// range is wide.
+pub(crate) const PROPAGATION_MIN_STEP: f64 = 1e-3;
+
+/// Waves of rows one node propagation reads at most (`super::propagate`): a
+/// continuous var's working bounds can keep shrinking by ever smaller steps,
+/// and what the later waves deduce is worth less than reading them.
+pub(crate) const PROPAGATION_MAX_WAVES: usize = 4;
