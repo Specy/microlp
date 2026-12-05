@@ -76,6 +76,7 @@ Three principles shape everything:
 | `src/mip/node.rs` | `Node` (plain-data tree node), `OpenNodes` (push-order list + bound index), and `with_var_bounds` / `with_many_var_bounds` (a child's bound changes from its parent's). |
 | `src/mip/sos.rs` | Special ordered sets (`SosSet`, SOS1/SOS2 satisfaction, most-violated selection, Beale–Tomlin splits, §5.5b). |
 | `src/mip/lattice.rs` | `ObjectiveLattice`: the values the objective takes at integral points where it lies on a lattice, and the integral bound pruning rounds a node's bound up to (§5.5). |
+| `src/mip/reduced_costs.rs` | Reduced-cost tightening: the values of its integer vars that a node's optimum and the incumbent rule out for its children (§5.5a). |
 | `src/mip/branching/` | Integrality checks and branch-variable selection (pseudocosts). |
 | `src/mip/params.rs` | Named, documented internal constants (see §7). |
 | `tests/suite/` | The problem-based correctness suite (see §9) — the safety net for all of this. |
@@ -629,6 +630,38 @@ branching); a false acceptance would be a wrong answer.
     reach that value.
   - The reported bound is not rounded: an answer can lie below its lattice value by its
     integer vars' `int_tol`, and `Stats::best_bound` bounds every answer still to come.
+
+### 5.5a Reduced-cost tightening (`src/mip/reduced_costs.rs`)
+
+When a node branches under an incumbent, its children start from its bounds less the values
+its reduced costs rule out (`tightened_bounds`, called by `branch`). At the node's optimum a
+non-basic var at a bound, with reduced cost `d` on its dual feasible side, adds `|d|` to the
+objective per unit it moves off the bound, and no other var takes it back. The rule counts
+`c`, that reduced cost less its dual tolerance, which covers the round-off it was computed
+with (`Solver::cost_off_bound`, user units). A point of the node `s` units off therefore
+has objective at least `bound + c·s`, with `bound` the LP objective less the vertex's dual
+slack (`Solver::dual_slack`, §5.5). An integer var moves by whole steps: from the first step
+whose bound reaches the cutoff on, its values are those of a node `dominated` would prune,
+and the children's range for the var ends before them.
+
+- The var sits at the bound it keeps, so the vertex, the basis the children start from and
+  their stored bounds are untouched; only `bound_changes` gains an entry per tightened var,
+  which the whole subtree inherits (a set branching that fixes the var writes its own entry
+  over it, from the bounds in the solver, which keeps more). A later, better incumbent only
+  lowers the cutoff, so an entry stays valid.
+- The step is computed as `ceil((cutoff − bound) / c)` and then checked: it counts only if
+  `bound + c·step >= cutoff` as computed, once corrected by one for the round-off of the
+  quotient. A bound that is not finite (an infinite dual slack) tightens nothing, and no
+  bound is set at a magnitude that counts as infinite (§2).
+- Only integer vars are tightened: their bounds stay integral, which branching relies on.
+- *What holds*: the claim of the cutoff alone (§5.5) on the values removed. No point of the
+  node that meets its rows and bounds exactly and has the var at a removed value beats the
+  incumbent beyond `ε`, up to the round-off of the other vars' reduced costs, which the dual
+  slack does not count, as for the integral bound. Nothing is rounded up, so a round-off in
+  `bound` moves the claim by that round-off and no more.
+- *What it costs*: a node's `bound_changes` holds an entry per tightened var, 24 bytes each,
+  where its basis holds a byte per var, so on a model with many integer vars the open list
+  takes several times the memory it took.
 
 ### 5.5b Special ordered sets (`src/mip/sos.rs`)
 
@@ -1722,8 +1755,7 @@ points below describe ways to improve those searches.
 
 ## 11. Extension points (rough order of payoff)
 
-The current seams give node propagation, reduced-cost fixing, root cuts, and incumbent
-dives a specific home:
+The current seams give node propagation, root cuts, and incumbent dives a specific home:
 
 - **More presolve.** `src/presolve/` keeps the variable set and works on original
   indices (§2), so new reductions need no mapping layer — but a reduction that removed or
@@ -1736,9 +1768,10 @@ dives a specific home:
   var's one entry, `with_var_bounds`) so children inherit them, and `state.applied` must
   mirror every partial tightening even when a contradiction prunes the node. The activity
   arithmetic and its tolerance rules already live in `src/presolve/`.
-- **Reduced-cost fixing.** This belongs after a node LP solves and before candidate/branch
-  inspection. Any bound change requires a reoptimization before integrality or branching
-  reads the solver values.
+- **More reduced-cost tightening.** Children are tightened where their parent branches
+  (§5.5a). Rounding the bound of a step up to the objective lattice, and tightening the root
+  bounds again from the root's reduced costs each time the incumbent improves, would remove
+  more values under the same claim.
 - **Root cuts.** Root cut rounds belong in `initialize_root` before the first open node and
   its basis are snapshotted. Once the frontier exists, the row set must remain fixed because
   every stored basis is sized for it. Accepted cuts should use the same row-preparation

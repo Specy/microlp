@@ -1273,6 +1273,32 @@ impl Solver {
         slack
     }
 
+    /// The least the non-basic structural var `var` adds to the objective
+    /// per unit (user units) it moves off the bound it sits at, and whether
+    /// that is its lower bound: its reduced cost on that side less its
+    /// tolerance, which covers the round-off it was computed with
+    /// ([`dual_tol`]). `None` where that is not positive or not finite, and
+    /// for a basic var or one at both of its bounds or at neither.
+    pub(crate) fn cost_off_bound(&self, var: usize) -> Option<(f64, bool)> {
+        debug_assert!(!self.reduced_costs_dirty, "the reduced costs are stale");
+        let VarState::NonBasic(col) = self.var_states[var] else {
+            return None;
+        };
+        let state = &self.nb_var_states[col];
+        if state.at_min == state.at_max {
+            return None;
+        }
+        let reduced_cost = self.nb_var_obj_coeffs[col];
+        let on_its_side = if state.at_min {
+            reduced_cost
+        } else {
+            -reduced_cost
+        };
+        // The engine's reduced cost is the user's times the column factor.
+        let cost = (on_its_side - self.dual_tols[var]) / self.col_scale(var);
+        (cost > 0.0 && cost.is_finite()).then_some((cost, state.at_min))
+    }
+
     /// Objective value (internal minimize space) of an explicit structural-var
     /// value vector.
     pub(crate) fn objective_of(&self, values: &[f64]) -> f64 {

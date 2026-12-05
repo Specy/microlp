@@ -7,14 +7,16 @@
 //! it, and judges a candidate against the user's rows. [`options`] holds the
 //! public option and report types, [`state`] the resumable [`MipState`],
 //! [`search`] the node loop, [`lattice`] the values the objective takes at
-//! integral points, and [`branching`], [`node`] and [`params`] the
-//! pseudocosts, tree nodes and constants.
+//! integral points, [`reduced_costs`] the bounds a node's reduced costs
+//! tighten, and [`branching`], [`node`] and [`params`] the pseudocosts, tree
+//! nodes and constants.
 
 pub(crate) mod branching;
 mod lattice;
 pub(crate) mod node;
 mod options;
 pub(crate) mod params;
+mod reduced_costs;
 mod search;
 pub(crate) mod sos;
 mod state;

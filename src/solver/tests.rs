@@ -694,6 +694,72 @@ fn load_basis_with_bounds_matches_the_bounds_then_the_load() {
     assert_eq!(format!("{solver:?}"), state);
 }
 
+/// `cost_off_bound` is a non-basic var's reduced cost off the bound it sits
+/// at, less its tolerance. minimize `3x + y - w` s.t. `4x + y >= 4`,
+/// `8v >= 0`, all in `[0, 10]` but `f`, fixed at `1`: `x = 1` is basic, `y`
+/// sits at its lower bound with reduced cost `1 - 3/4`, `w` at its upper one
+/// with `-1`, `v` at its lower one with none, and `f` at both.
+#[test]
+fn cost_off_bound_is_the_reduced_cost_off_the_bound_a_var_sits_at() {
+    init();
+    let mut solver = Solver::try_new(
+        &[3.0, 1.0, -1.0, 0.0, 5.0],
+        &[0.0, 0.0, 0.0, 0.0, 1.0],
+        &[10.0, 10.0, 10.0, 10.0, 1.0],
+        &[
+            (to_sparse(&[4.0, 1.0, 0.0, 0.0, 0.0]), ComparisonOp::Ge, 4.0),
+            (to_sparse(&[0.0, 0.0, 0.0, 8.0, 0.0]), ComparisonOp::Ge, 0.0),
+        ],
+        &[VarDomain::Real; 5],
+        None,
+        crate::Tolerances::default().feasibility,
+    )
+    .unwrap();
+    assert_eq!(solver.initial_solve().unwrap(), StopReason::Finished);
+    assert!(float_eq(solver.get_value(0), 1.0));
+    assert_eq!(solver.cost_off_bound(0), None);
+    // Less the tolerance: below the reduced cost, by no more than twice it.
+    let (cost, at_lower) = solver.cost_off_bound(1).unwrap();
+    assert!(at_lower);
+    assert!(
+        cost < 0.25 && cost >= 0.25 - 2.0 * solver.dual_tols[1],
+        "{cost}"
+    );
+    let (cost, at_lower) = solver.cost_off_bound(2).unwrap();
+    assert!(!at_lower);
+    assert!(
+        cost < 1.0 && cost >= 1.0 - 2.0 * solver.dual_tols[2],
+        "{cost}"
+    );
+    assert_eq!(solver.cost_off_bound(3), None);
+    assert_eq!(solver.cost_off_bound(4), None);
+}
+
+/// `cost_off_bound` is in the user's units whatever factor the engine scales
+/// the var's column by. minimize `3x + 5000y` s.t. `4x + 4096y >= 4`, both in
+/// `[0, 10]`: `x = 1`, and a unit of `y` adds `5000 - 4096 * 3/4` to the
+/// objective, the engine's reduced cost over the column factor.
+#[test]
+fn cost_off_bound_is_in_user_units_on_a_scaled_column() {
+    init();
+    let mut solver = Solver::try_new(
+        &[3.0, 5000.0],
+        &[0.0, 0.0],
+        &[10.0, 10.0],
+        &[(to_sparse(&[4.0, 4096.0]), ComparisonOp::Ge, 4.0)],
+        &[VarDomain::Real; 2],
+        None,
+        crate::Tolerances::default().feasibility,
+    )
+    .unwrap();
+    assert_ne!(solver.col_scales[1], 1.0, "fixture: the column is scaled");
+    assert_eq!(solver.initial_solve().unwrap(), StopReason::Finished);
+    assert!(float_eq(solver.get_value(0), 1.0));
+    let (cost, at_lower) = solver.cost_off_bound(1).unwrap();
+    assert!((cost - 1928.0).abs() < 1e-6, "{cost}");
+    assert!(at_lower);
+}
+
 /// A basis the factorization finds singular loads repaired and solves. `x`
 /// and `y` have the same column in `x + y <= 4`, `2 x + 2 y <= 10`, so
 /// `{x, y}` is singular: the load makes `y` non-basic at its lower bound, the

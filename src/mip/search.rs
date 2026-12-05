@@ -6,11 +6,12 @@ use super::params;
 use super::sos::{self, Point, Split};
 use super::state::{Incumbent, MipState};
 use super::{
-    branching, candidate_variables_feasible, dominated, global_bound_internal, relative_gap,
-    TerminationReason,
+    branching, candidate_variables_feasible, dominated, global_bound_internal, reduced_costs,
+    relative_gap, TerminationReason,
 };
 use crate::solver::check_deadline;
 use crate::{Error, StopReason, VarDomain};
+use std::borrow::Cow;
 
 /// Validate and adopt the solver's current point, as the engine computed it:
 /// every bound and row of the model (the rows presolve dropped or rewrote
@@ -207,11 +208,21 @@ fn enter_node(state: &mut MipState, node: &Node, warm: bool) -> Result<bool, Err
     Ok(true)
 }
 
-/// Branch at the solver's current (just solved) optimum.
+/// Branch at the solver's current (just solved) optimum, `parent`'s. The
+/// children start from the parent's bounds less the values its reduced costs
+/// rule out under the incumbent (`reduced_costs::tightened_bounds`), which
+/// leaves the solver's vertex where it is: each such var sits at the bound
+/// it keeps.
 fn branch(state: &mut MipState, parent: &Node, decision: Branch) {
+    let tightened = reduced_costs::tightened_bounds(state);
+    let bound_changes = if tightened.is_empty() {
+        Cow::Borrowed(&parent.bound_changes[..])
+    } else {
+        Cow::Owned(with_many_var_bounds(&parent.bound_changes, &tightened))
+    };
     match decision {
-        Branch::Var(var) => branch_var(state, parent, var),
-        Branch::Sos(split) => branch_sos(state, parent, split),
+        Branch::Var(var) => branch_var(state, &bound_changes, parent.depth, var),
+        Branch::Sos(split) => branch_sos(state, &bound_changes, parent.depth, split),
     }
 }
 
@@ -222,7 +233,7 @@ fn branch(state: &mut MipState, parent: &Node, decision: Branch) {
 /// produces crossed bounds and is pruned immediately without pushing a dead
 /// node onto the open list. The children carry no branch var: a pseudocost
 /// is a per-var statistic, and a set fixing moves several vars.
-fn branch_sos(state: &mut MipState, parent: &Node, split: Split) {
+fn branch_sos(state: &mut MipState, bound_changes: &[(usize, f64, f64)], depth: u32, split: Split) {
     let z = state.solver.cur_obj_val;
     let lattice_bound = state.lattice_bound(z);
     let solver = &state.solver;
@@ -241,7 +252,7 @@ fn branch_sos(state: &mut MipState, parent: &Node, split: Split) {
             updates.push((v, nlo, nhi));
         }
         updates.sort_unstable_by_key(|&(v, _, _)| v);
-        Some(with_many_var_bounds(&parent.bound_changes, &updates))
+        Some(with_many_var_bounds(bound_changes, &updates))
     };
     let left_changes = fix_to_zero(&split.left_zero);
     let right_changes = fix_to_zero(&split.right_zero);
@@ -261,7 +272,7 @@ fn branch_sos(state: &mut MipState, parent: &Node, split: Split) {
         basis,
         lp_bound: z,
         lattice_bound,
-        depth: parent.depth + 1,
+        depth: depth + 1,
         parent_id: id,
         branch_var: None,
         branch_up: false,
@@ -291,7 +302,7 @@ fn branch_sos(state: &mut MipState, parent: &Node, split: Split) {
 
 /// Branch on `var` at the solver's current (just solved) optimum: push the two
 /// children carrying the parent's basis, objective bound and lattice bound.
-fn branch_var(state: &mut MipState, parent: &Node, var: usize) {
+fn branch_var(state: &mut MipState, bound_changes: &[(usize, f64, f64)], depth: u32, var: usize) {
     let z = state.solver.cur_obj_val;
     let lattice_bound = state.lattice_bound(z);
     let val = state.solver.get_value(var);
@@ -323,22 +334,22 @@ fn branch_var(state: &mut MipState, parent: &Node, var: usize) {
     let basis = state.solver.snapshot_basis();
 
     let down_node = Node {
-        bound_changes: with_var_bounds(&parent.bound_changes, var, lo, floor),
+        bound_changes: with_var_bounds(bound_changes, var, lo, floor),
         basis: basis.clone(),
         lp_bound: z,
         lattice_bound,
-        depth: parent.depth + 1,
+        depth: depth + 1,
         parent_id: id,
         branch_var: Some(var),
         branch_up: false,
         branch_frac: f_down,
     };
     let up_node = Node {
-        bound_changes: with_var_bounds(&parent.bound_changes, var, floor + 1.0, hi),
+        bound_changes: with_var_bounds(bound_changes, var, floor + 1.0, hi),
         basis,
         lp_bound: z,
         lattice_bound,
-        depth: parent.depth + 1,
+        depth: depth + 1,
         parent_id: id,
         branch_var: Some(var),
         branch_up: true,

@@ -1222,3 +1222,115 @@ fn dual_fixing_off_keeps_a_tied_alternative_optimum() {
         "y's root range [{lo}, {hi}] does not contain [0, 3]"
     );
 }
+
+/// minimize `a + 1.3 b + 4 c - e` s.t. `a + b + c >= 1.5`, each var integer
+/// in `[0, 3]`. The root LP is `a = 1.5`, `e = 3` at `-1.5`, with reduced
+/// costs `0.3`, `3` and `-1` on `b`, `c` and `e`, the first two at their
+/// lower bounds and `e` at its upper one.
+fn reduced_cost_problem() -> (Problem, [Variable; 4]) {
+    let mut p = Problem::new(OptimizationDirection::Minimize);
+    let a = p.add_integer_var(1.0, (0.0, 3.0));
+    let b = p.add_integer_var(1.3, (0.0, 3.0));
+    let c = p.add_integer_var(4.0, (0.0, 3.0));
+    let e = p.add_integer_var(-1.0, (0.0, 3.0));
+    p.add_constraint([(a, 1.0), (b, 1.0), (c, 1.0)], ComparisonOp::Ge, 1.5);
+    (p, [a, b, c, e])
+}
+
+/// Under an incumbent at `-1` the root's children lose the values whose
+/// bound reaches it: `b` from `2` on (`-1.5 + 2 * 0.3`), `c` from `1` on, and
+/// `e` below `3`. The basic var `a` keeps its range but for the branching,
+/// and the search still proves the incumbent optimal.
+#[test]
+fn reduced_costs_tighten_the_children_under_an_incumbent() {
+    let (problem, [a, b, c, e]) = reduced_cost_problem();
+    let options = SolveOptions {
+        presolve: false,
+        node_limit: Some(0),
+        warm_start: Some(vec![(a, 2.0), (b, 0.0), (c, 0.0), (e, 3.0)]),
+        ..SolveOptions::default()
+    };
+    let mut run = run(&problem, options).unwrap();
+    assert_eq!(run.reason, TerminationReason::NodeLimit);
+    assert_eq!(incumbent_obj(&run.state), -1.0);
+
+    // The solver still sits at the root optimum.
+    let tightened = [(1, 0.0, 1.0), (2, 0.0, 0.0), (3, 3.0, 3.0)];
+    assert_eq!(reduced_costs::tightened_bounds(&run.state), tightened);
+    let mut children: Vec<_> = run
+        .state
+        .open
+        .iter()
+        .map(|node| node.bound_changes.clone())
+        .collect();
+    children.sort_by(|x, y| x[0].1.total_cmp(&y[0].1));
+    assert_eq!(
+        children,
+        [
+            [&[(0, 0.0, 1.0)], &tightened[..]].concat(),
+            [&[(0, 2.0, 3.0)], &tightened[..]].concat(),
+        ]
+    );
+
+    let reason = resume_run(&mut run.state, ResumeOptions::default()).unwrap();
+    assert_eq!(reason, TerminationReason::ProvenOptimal);
+    assert_eq!(incumbent_obj(&run.state), -1.0);
+}
+
+/// Without an incumbent there is no cutoff, and the children differ from the
+/// root by the branching alone.
+#[test]
+fn reduced_costs_tighten_nothing_without_an_incumbent() {
+    let (problem, _) = reduced_cost_problem();
+    let options = SolveOptions {
+        presolve: false,
+        node_limit: Some(0),
+        ..SolveOptions::default()
+    };
+    let run = run(&problem, options).unwrap();
+    assert_eq!(run.reason, TerminationReason::NodeLimit);
+    assert!(run.state.incumbent.is_none());
+    assert!(reduced_costs::tightened_bounds(&run.state).is_empty());
+    assert!(run
+        .state
+        .open
+        .iter()
+        .all(|node| node.bound_changes.len() == 1));
+}
+
+/// The bound a step is measured from is the LP objective less the vertex's
+/// dual slack. minimize `a + 2b + c` s.t. `a + b >= 1.5`, `a` and `b` integer
+/// in `[0, 5]`, `c` continuous in `[0, 1]`: under an incumbent at `3.5` the
+/// second step of `b` (reduced cost `1`) reaches the cutoff from the LP
+/// objective `1.5`. With a var `w >= 0` of cost `-1e-11`, which the dual check
+/// accepts at its lower bound, a point can gain without limit along `w`: the
+/// slack is infinite, the bound says nothing, and `b` keeps its range.
+#[test]
+fn reduced_costs_tighten_from_the_bound_less_the_dual_slack() {
+    let tightened = |open_var: bool| {
+        let mut problem = Problem::new(OptimizationDirection::Minimize);
+        let a = problem.add_integer_var(1.0, (0.0, 5.0));
+        let b = problem.add_integer_var(2.0, (0.0, 5.0));
+        let c = problem.add_var(1.0, (0.0, 1.0));
+        problem.add_constraint([(a, 1.0), (b, 1.0)], ComparisonOp::Ge, 1.5);
+        let mut hint = vec![(a, 3.0), (b, 0.0), (c, 0.5)];
+        if open_var {
+            hint.push((problem.add_var(-1e-11, (0.0, f64::INFINITY)), 0.0));
+        }
+        let options = SolveOptions {
+            presolve: false,
+            node_limit: Some(0),
+            warm_start: Some(hint),
+            ..SolveOptions::default()
+        };
+        let run = run(&problem, options).unwrap();
+        assert_eq!(run.reason, TerminationReason::NodeLimit);
+        assert_eq!(incumbent_obj(&run.state), 3.5);
+        (
+            run.state.solver.dual_slack(),
+            reduced_costs::tightened_bounds(&run.state),
+        )
+    };
+    assert_eq!(tightened(false), (0.0, vec![(1, 0.0, 1.0)]));
+    assert_eq!(tightened(true), (f64::INFINITY, vec![]));
+}
