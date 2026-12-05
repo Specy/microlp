@@ -1,5 +1,7 @@
 use super::node::Node;
-use super::search::{pop_node, put_back, solve_node_lp, try_adopt_incumbent, try_warm_start};
+use super::search::{
+    node_bounds, overlaid, pop_node, put_back, solve_node_lp, try_adopt_incumbent, try_warm_start,
+};
 use super::state::Incumbent;
 use super::*;
 use crate::{ComparisonOp, OptimizationDirection, Problem, StopReason, Variable};
@@ -493,6 +495,7 @@ fn a_node_put_back_leaves_the_open_list_as_before_its_pop() {
             branch_var: None,
             branch_up: false,
             branch_frac: 1.0,
+            fresh_layers: 0,
         });
     }
     let order = |state: &MipState| state.open.iter().map(|n| n.depth).collect::<Vec<_>>();
@@ -1345,4 +1348,141 @@ fn reduced_costs_tighten_from_the_bound_less_the_dual_slack() {
     };
     assert_eq!(tightened(false), (0.0, vec![(1, 0.0, 1.0)]));
     assert_eq!(tightened(true), (f64::INFINITY, vec![]));
+}
+
+fn two_triangles() -> Problem {
+    // maximize the sum of six binaries, three by three in triangles: any two
+    // of a triangle sum to 1 at most. LP: 0.5 each, 3; optimum 2.
+    let mut p = Problem::new(OptimizationDirection::Maximize);
+    let v: Vec<_> = (0..6).map(|_| p.add_binary_var(1.0)).collect();
+    for t in [0, 3] {
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            p.add_constraint(&[(v[t + a], 1.0), (v[t + b], 1.0)], ComparisonOp::Le, 1.0);
+        }
+    }
+    p
+}
+
+/// The search on `problem` as written, stopped once its root has branched.
+fn branched_root(problem: &Problem) -> MipState {
+    let options = SolveOptions {
+        presolve: false,
+        node_limit: Some(0),
+        ..SolveOptions::default()
+    };
+    let run = run(problem, options).unwrap();
+    assert_eq!(run.reason, TerminationReason::NodeLimit);
+    assert_eq!(run.state.open.len(), 2, "the root should have branched");
+    run.state
+}
+
+#[test]
+fn a_node_takes_the_bounds_its_rows_imply() {
+    let mut state = branched_root(&two_triangles());
+    let child = |state: &MipState, up: bool| {
+        let node = state.open.iter().find(|node| node.branch_up == up);
+        node.expect("the root branches on a var").clone()
+    };
+    let var = child(&state, true).branch_var.unwrap();
+    let triangle = var - var % 3;
+
+    // With one of a triangle at 1, the other two are at 0.
+    let mut up = child(&state, true);
+    assert_eq!(up.fresh_layers, 1);
+    let expected: Vec<_> = (triangle..triangle + 3)
+        .map(|v| {
+            if v == var {
+                (v, 1.0, 1.0)
+            } else {
+                (v, 0.0, 0.0)
+            }
+        })
+        .collect();
+    assert_eq!(node_bounds(&mut state, &mut up), Some(expected.clone()));
+    assert_eq!(up.bound_changes.flatten(), expected);
+    // Its rows are read once: a second visit finds the same bounds.
+    assert_eq!(up.fresh_layers, 0);
+    assert_eq!(node_bounds(&mut state, &mut up), Some(expected));
+    assert_eq!(up.bound_changes.stored(), 3);
+
+    // With it at 0 nothing follows.
+    let mut down = child(&state, false);
+    assert_eq!(
+        node_bounds(&mut state, &mut down),
+        Some(vec![(var, 0.0, 0.0)])
+    );
+    assert_eq!(down.bound_changes.stored(), 1);
+}
+
+#[test]
+fn a_child_inherits_the_bounds_its_parents_rows_imply() {
+    let mut state = branched_root(&two_triangles());
+    let var = state.open.iter().next().unwrap().branch_var.unwrap();
+    let triangle = var - var % 3;
+    // Leave only the child with the var at 1, and solve it: its LP is still
+    // fractional on the other triangle, so it branches.
+    let down = state.open.iter().position(|node| !node.branch_up).unwrap();
+    state.open.swap_remove(down);
+    let limit = ResumeOptions {
+        node_limit: Some(1),
+        ..ResumeOptions::default()
+    };
+    assert_eq!(
+        resume_run(&mut state, limit).unwrap(),
+        TerminationReason::NodeLimit
+    );
+    assert_eq!(state.open.len(), 2, "the child should have branched");
+    for node in state.open.iter() {
+        let bounds = node.bound_changes.flatten();
+        for mate in (triangle..triangle + 3).filter(|&v| v != var) {
+            assert!(
+                bounds.contains(&(mate, 0.0, 0.0)),
+                "var {mate} should be at 0 in {bounds:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_node_its_rows_rule_out_is_left_to_the_engine() {
+    // 2a + 2b = 1 over binaries: the LP holds at a + b = 0.5, and neither
+    // child of a branching leaves the other var a value. The rows say so,
+    // but only the engine's proof prunes a node: each child is solved.
+    let mut p = Problem::new(OptimizationDirection::Minimize);
+    let a = p.add_binary_var(1.0);
+    let b = p.add_binary_var(1.0);
+    p.add_constraint(&[(a, 2.0), (b, 2.0)], ComparisonOp::Eq, 1.0);
+    let mut state = branched_root(&p);
+    for mut node in state.open.iter().cloned().collect::<Vec<_>>() {
+        assert!(node_bounds(&mut state, &mut node).is_some());
+    }
+
+    let resumed = resume_run(&mut state, ResumeOptions::default());
+    assert_eq!(resumed, Err(Error::Infeasible));
+    assert_eq!(state.stats.nodes_solved, 2);
+}
+
+#[test]
+fn overlaid_entries_replace_or_join_the_others_in_var_order() {
+    let bounds = vec![(2, 0.0, 9.0), (5, 1.0, 9.0), (7, 0.0, 3.0)];
+    assert_eq!(
+        overlaid(bounds.clone(), &[(5, 4.0, 9.0)]),
+        vec![(2, 0.0, 9.0), (5, 4.0, 9.0), (7, 0.0, 3.0)]
+    );
+    assert_eq!(
+        overlaid(
+            bounds.clone(),
+            &[(0, 1.0, 1.0), (6, 0.0, 0.0), (9, 2.0, 2.0)]
+        ),
+        vec![
+            (0, 1.0, 1.0),
+            (2, 0.0, 9.0),
+            (5, 1.0, 9.0),
+            (6, 0.0, 0.0),
+            (7, 0.0, 3.0),
+            (9, 2.0, 2.0)
+        ]
+    );
+    assert_eq!(overlaid(vec![], &[(3, 0.0, 0.0)]), vec![(3, 0.0, 0.0)]);
+    assert_eq!(overlaid(bounds.clone(), &[]), bounds);
 }

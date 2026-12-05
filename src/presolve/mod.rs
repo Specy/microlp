@@ -131,7 +131,7 @@ mod model;
 mod params;
 mod work;
 
-pub(crate) use model::{Mode, PresolveStats, Presolved};
+pub(crate) use model::{Activity, Implied, Mode, PresolveStats, Presolved, Tightening};
 
 use model::{is_int_domain, Row};
 use params::*;

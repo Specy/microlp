@@ -6,6 +6,7 @@ use super::branching;
 use super::lattice::ObjectiveLattice;
 use super::node::OpenNodes;
 use super::options::{SolveOptions, Stats, TerminationReason};
+use super::propagate::Propagator;
 use crate::solver::{Deadline, Solver};
 use crate::{OptimizationDirection, Problem};
 use std::collections::BTreeMap;
@@ -27,6 +28,8 @@ pub(crate) struct MipState {
     /// Bound changes currently applied to `solver`: the entered node's, one
     /// entry per var, sorted by var (`BoundChanges::flatten`).
     pub applied: Vec<(usize, f64, f64)>,
+    /// Reads the bounds a node's rows imply before its LP is solved.
+    pub propagator: Propagator,
     pub open: OpenNodes,
     /// Pop policy toggle for `pop_node`: `true` while the most recently processed
     /// node pushed children (keep plunging via LIFO pop); `false` once a dive dies

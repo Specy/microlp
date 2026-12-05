@@ -7,15 +7,16 @@
 //! it, and judges a candidate against the user's rows. [`options`] holds the
 //! public option and report types, [`state`] the resumable [`MipState`],
 //! [`search`] the node loop, [`lattice`] the values the objective takes at
-//! integral points, [`reduced_costs`] the bounds a node's reduced costs
-//! tighten, and [`branching`], [`node`] and [`params`] the pseudocosts, tree
-//! nodes and constants.
+//! integral points, [`propagate`] the bounds a node's rows imply,
+//! [`reduced_costs`] those its reduced costs tighten, and [`branching`],
+//! [`node`] and [`params`] the pseudocosts, tree nodes and constants.
 
 pub(crate) mod branching;
 mod lattice;
 pub(crate) mod node;
 mod options;
 pub(crate) mod params;
+mod propagate;
 mod reduced_costs;
 mod search;
 pub(crate) mod sos;
@@ -82,11 +83,18 @@ fn build_state(problem: &Problem, options: SolveOptions) -> Result<MipState, Err
         deadline,
         options.tolerances.feasibility,
     )?;
-    let root_bounds = var_mins
+    let root_bounds: Vec<(f64, f64)> = var_mins
         .iter()
         .zip(var_maxs)
         .map(|(&lo, &hi)| (lo, hi))
         .collect();
+    // Over the rows the engine holds, presolve's where it reduced the model.
+    let propagator = propagate::Propagator::new(
+        &root_bounds,
+        constraints,
+        &problem.var_domains,
+        options.tolerances.feasibility,
+    );
     let objective_lattice = ObjectiveLattice::of(
         &problem.obj_coeffs,
         var_mins,
@@ -108,6 +116,7 @@ fn build_state(problem: &Problem, options: SolveOptions) -> Result<MipState, Err
         solver,
         root_bounds,
         applied: Vec::new(),
+        propagator,
         open: node::OpenNodes::default(),
         diving: false,
         incumbent: None,

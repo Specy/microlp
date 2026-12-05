@@ -34,6 +34,11 @@ pub(crate) struct Node {
     /// Direction and parent fractionality for a variable branch.
     pub branch_up: bool,
     pub branch_frac: f64,
+    /// How many of the lowest layers of `bound_changes` hold bounds no node
+    /// propagation has read (`super::propagate`): the node's own entry and,
+    /// where its parent's reduced costs tightened any, theirs. Zero once the
+    /// node's rows have been read.
+    pub fresh_layers: u8,
 }
 
 /// A node's bound changes from the root, as `(var, lo, hi)` entries in
@@ -89,6 +94,18 @@ impl BoundChanges {
         entries.sort_by_key(|&(var, _, _)| var);
         entries.dedup_by_key(|&mut (var, _, _)| var);
         entries
+    }
+
+    /// The vars of the lowest `layers` layers, the node's own first.
+    pub(crate) fn lowest_vars(&self, layers: u8) -> Vec<usize> {
+        let mut vars = Vec::new();
+        let mut next = &self.0;
+        for _ in 0..layers {
+            let Some(layer) = next else { break };
+            vars.extend(layer.entries.iter().map(|&(var, _, _)| var));
+            next = &layer.parent.0;
+        }
+        vars
     }
 
     /// The same changes held as one layer, nothing replaced along it.
@@ -333,6 +350,7 @@ mod tests {
             branch_var: None,
             branch_up: false,
             branch_frac: 1.0,
+            fresh_layers: 0,
         }
     }
 

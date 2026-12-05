@@ -66,7 +66,7 @@ Three principles shape everything:
 | `src/solution.rs`, `src/outcome.rs` | `Solution` (a validated assignment, its read-out and its post-solve edits) and `SolveOutcome` / `InterruptedSolve` (what a call returns and how it is resumed). |
 | `src/expr.rs`, `src/error.rs` | The model vocabulary (`OptimizationDirection`, `Variable`, `LinearExpr`, `ComparisonOp`) and the `Error` type. |
 | `src/range.rs` | The recommended coefficient range: the spread of each row and column as written, which the loud errors of a solve, a resume or an edit name (§7.7). |
-| `src/presolve/` | Presolve's exact reductions: redundant-row elimination, and in MIP mode integer bound rounding and tightening, integer fixings (forcing and singleton rows, dual fixing) with substitution, and binary coefficient tightening; a continuous variable keeps its bounds. All on the original variable indices, so there is no postsolve (§2, §7.4). `mod.rs` holds the contract and the entry point, `work.rs` the reduction passes, `model.rs` the data, `params.rs` the constants. |
+| `src/presolve/` | Presolve's exact reductions: redundant-row elimination, and in MIP mode integer bound rounding and tightening, integer fixings (forcing and singleton rows, dual fixing) with substitution, and binary coefficient tightening; a continuous variable keeps its bounds. All on the original variable indices, so there is no postsolve (§2, §7.4). `mod.rs` holds the contract and the entry point, `work.rs` the reduction passes, `model.rs` the data and the row arithmetic node propagation shares (§5.2a), `params.rs` the constants. |
 | `src/solver/` | The simplex engine. `mod.rs` is `Solver` itself (bounded-variable primal/dual simplex, basis management, and the small contract surface the MIP layer uses); `tolerances.rs` the tolerance model; `scaling.rs` the scaled representation and the starting vertex; `basis.rs` the basis inverse and the pivot descriptions; `costs.rs` the dual simplex's working costs and `bounds.rs` the primal simplex's working bounds; `cycling.rs` the cycling and stall detection of both; `proof.rs` the infeasibility proof and its last resorts (§3, §7.3). |
 | `src/lu/`, `src/sparse/`, `src/ordering/` | LU factorization with eta-file updates, sparse containers, and the column ordering of the factorization (`order_simple`: the sparsest columns first, from the bucket queue in `ordering/cols_queue.rs`; `order_ranked`: that order sorted by a rank, for a basis repair's second factorization, §7.8). |
 | `src/mip/mod.rs` | The branch & bound lifecycle: building a search from a `Problem`, starting / resuming / re-editing it, bound and gap accounting, and validating a candidate against the user's original rows. |
@@ -76,6 +76,7 @@ Three principles shape everything:
 | `src/mip/node.rs` | `Node` (plain-data tree node), `BoundChanges` (a node's bound changes, layered over its parent's and shared along the tree), and `OpenNodes` (push-order list + bound index). |
 | `src/mip/sos.rs` | Special ordered sets (`SosSet`, SOS1/SOS2 satisfaction, most-violated selection, Beale–Tomlin splits, §5.5b). |
 | `src/mip/lattice.rs` | `ObjectiveLattice`: the values the objective takes at integral points where it lies on a lattice, and the integral bound pruning rounds a node's bound up to (§5.5). |
+| `src/mip/propagate.rs` | Node propagation: the bounds a node's rows imply under its bounds, read before its LP is solved (§5.2a). |
 | `src/mip/reduced_costs.rs` | Reduced-cost tightening: the values of its integer vars that a node's optimum and the incumbent rule out for its children (§5.5a). |
 | `src/mip/branching/` | Integrality checks and branch-variable selection (pseudocosts). |
 | `src/mip/params.rs` | Named, documented internal constants (see §7). |
@@ -376,7 +377,8 @@ Node {
                                        // bound on its exactly feasible points (§5.5)
     depth, parent_id,                  // parent_id detects warm dives (§5.2)
     branch_var: Option<usize>,         // None for the root and SOS children, Some(var) for var branches
-    branch_up, branch_frac             // metadata feeding pseudocost updates (§5.6)
+    branch_up, branch_frac,            // metadata feeding pseudocost updates (§5.6)
+    fresh_layers: u8                   // lowest layers of bound_changes whose rows are unread (§5.2a)
 }
 ```
 
@@ -391,9 +393,12 @@ below a branching share the layers above it, so an entry is held once however ma
 inherit it, and a child adds only what its branching changes. `flatten` reads a chain into
 one entry per changed var, sorted by var, which is what `enter_node` applies and `applied`
 keeps. A var changed again and again (a general integer branched at every level) leaves its
-replaced entries along the chain, so `branch` makes a chain that holds more than twice the
-entries one layer would into one layer (`collapsed`): reading a node stays within twice its
-changed vars however deep it lies. A chain is freed link by link, not by recursion.
+replaced entries along the chain, so `branch` makes a chain that would hold more than twice
+the entries one layer would into one layer (`collapsed`). To it a node adds its own entry
+and the bounds its rows imply (§5.2a), an entry per var at most, so reading a node stays
+within three times its changed vars however deep it lies. The chain is made one before the
+children's layers are added, so that a child's fresh layers are its lowest ones. A chain is
+freed link by link, not by recursion.
 
 The optional branch variable is a correctness distinction: the root and SOS children have no
 single-variable branch and therefore must never record a pseudocost observation. Every
@@ -405,6 +410,7 @@ variable-branch child stores the variable and direction that created it.
 |---|---|
 | `solver` | the ONE live LP engine |
 | `root_bounds`, `applied` | original bounds + which changes are currently applied to the solver (for diffing when switching nodes) |
+| `propagator` | the rows and scratch bounds of node propagation (§5.2a) |
 | `open: OpenNodes` | the frontier: the nodes in push order (LIFO tail = current dive) and an index of them by `lp_bound`, which names the best-bound node on jumps |
 | `incumbent: Option<Incumbent>` | best validated feasible solution: its values as computed + `objective = c·x` |
 | `node_seq`, `last_solved_id`, `diving` | warm-dive detection + node-selection mode |
@@ -465,8 +471,8 @@ flowchart TD
 
 ### 5.2 Visiting a node: warm dives vs jumps
 
-When a node is popped, its bounds replace `applied`: a var of `applied` the node has no entry
-for is reset to its root bounds, and every entry of the node is set, also one already in
+When a node is popped, its bounds, with those its rows imply under them (§5.2a), replace
+`applied`: a var of `applied` the node has no entry for is reset to its root bounds, and every entry of the node is set, also one already in
 force, which drops any widening a previous solve left on it (§7.3). Then one question decides
 the cost of the visit: **is the solver already sitting at this node's parent's optimum?**
 
@@ -480,6 +486,51 @@ the cost of the visit: **is the solver already sitting at this node's parent's o
   cleared on every path where the solver moves away from a just-solved optimum
   (prune-after-solve, infeasible, requeue, incumbent adoption), so the warm-dive check can
   never false-positive: ids are unique per branching.
+
+### 5.2a Node propagation (`src/mip/propagate.rs`)
+
+Before a node's LP is solved, the rows of the vars whose bounds just changed are read for the
+bounds they imply (`node_bounds`, `Propagator::run`), as presolve reads every row once at
+the root. The arithmetic is presolve's own (`Activity`, `Implied`): a row's activity range
+over the box, the bound it implies on each of its vars, and the relaxation that makes that
+bound hold for every point the engine may return (§7.4).
+
+- **What is read.** The rows of the node's *fresh* vars: those of its own branch entry and
+  of its parent's reduced-cost tightenings (§5.5a), which are the lowest `fresh_layers` layers
+  of its `bound_changes`. The bounds above them were read when its ancestors were visited. A
+  bound a row moves queues the rows of its var, wave after wave, `PROPAGATION_MAX_WAVES` at
+  most. The root is not read: presolve has read it. Two things keep a row unread that has
+  nothing new to say: a bound queues a row only where it moves the corner a finite side of
+  the row is read against (a lower bound under a positive coefficient moves the least
+  activity, which the upper side reads), and a side is read for bounds only where some term
+  ranges wider than the room the side leaves that corner.
+- **Two sets of bounds**, as in presolve: those in force, which the LP sees, and the working
+  ones, every implication, which only drive further deductions. An integer var's implied
+  bound is rounded to an integer and put in force: it becomes an entry of a new layer of the
+  node's `bound_changes`, which the LP sees and the children inherit. A continuous var's
+  working bounds end with the call. They carry a deduction from one integer var to another
+  through a continuous one, and the LP holds a continuous var to its rows without them.
+- **The step.** An integer bound is put in force only where it removes at least
+  `PROPAGATION_MIN_STEP` of the var's range in force, and not at a magnitude that counts as
+  infinite (§2); otherwise it stays a working bound. Rounding gains a unit at most over what
+  the LP holds, which is nothing on a wide range, and a bound that moves a unit per node on
+  a range of `1e9` makes a search as long as the range: where the LP holds the var at the
+  implied bound, its reduced cost within the dual tolerance, the next node moves it a unit
+  further.
+- **A contradiction**, a row whose best corner misses a side beyond the row's budget or an
+  integer var left no value, implies nothing and prunes nothing. Like presolve's own
+  `Infeasible` it carries no proof (§7.3): the node is solved under its own bounds, and the
+  engine decides.
+- **Once, before the LP.** Every bound is implied before the node's LP is solved, so the
+  solver never holds a vertex that an implied bound made stale. A node's rows are read once
+  (`fresh_layers` drops to zero): a node a limit put back is solved under the same bounds
+  when it is visited again.
+- *What holds*: presolve's guarantee (§7.4) at the node. An implied bound keeps, up to
+  round-off, every point of the node within the engine's box whose integer vars are exactly
+  integral.
+- *What it costs*: a pass over the rows read per node, each summed afresh, which shows
+  where few long rows meet a small LP, and an entry per implied integer bound, in a layer
+  the subtree shares (§4). A node the rows rule out still costs its LP.
 
 ### 5.3 Node LP solving and the robustness valves
 
@@ -1764,7 +1815,7 @@ points below describe ways to improve those searches.
 
 ## 11. Extension points (rough order of payoff)
 
-The current seams give node propagation, root cuts, and incumbent dives a specific home:
+The current seams give root cuts and incumbent dives a specific home:
 
 - **More presolve.** `src/presolve/` keeps the variable set and works on original
   indices (§2), so new reductions need no mapping layer — but a reduction that removed or
@@ -1772,11 +1823,10 @@ The current seams give node propagation, root cuts, and incumbent dives a specif
   API or come with a deliberate rebuild policy. Any new reduction must be exact (keep, up
   to round-off, every point within the engine's box with its integer vars exactly integral)
   and decide against the tolerance contract the way the existing ones do (§7.4).
-- **Node propagation.** Propagation belongs inside `visit_node`, after target bounds are
-  applied and before `solve_node_lp`. Deduced bounds must be stored on the `Node` (as a
-  layer of its `BoundChanges`) so children inherit them, and `state.applied` must
-  mirror every partial tightening even when a contradiction prunes the node. The activity
-  arithmetic and its tolerance rules already live in `src/presolve/`.
+- **More node propagation.** The objective under the cutoff is one more row to read
+  (§5.2a), with no LP behind it, where reduced-cost tightening needs the node's optimum.
+  The activity of a long row is summed afresh at every read; kept up to date as bounds
+  move, it would cost a term per change.
 - **More reduced-cost tightening.** Children are tightened where their parent branches
   (§5.5a). Rounding the bound of a step up to the objective lattice, and tightening the root
   bounds again from the root's reduced costs each time the incumbent improves, would remove

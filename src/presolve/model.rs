@@ -1,6 +1,8 @@
 //! The data presolve works on and hands back: the reduction [`Mode`], the
 //! in-flight [`Row`] and [`Activity`] views, and the [`Presolved`] result.
 
+use super::params::IMPROVE_REL;
+use crate::solver::{CDouble, ROUNDOFF_FLOOR};
 use crate::{ComparisonOp, CsVec, VarDomain};
 
 /// Which reduction families are sound for this solve path (see module docs).
@@ -146,6 +148,193 @@ pub(crate) struct Activity {
     pub(crate) slack_l: f64,
     /// The same at the maximum-activity corner, beyond `u`.
     pub(crate) slack_u: f64,
+    /// The widest range of a term over the box, infinite where a bound is:
+    /// no bound the row implies on a var is tighter than the var's own
+    /// unless this exceeds the room between a side and the corner it is
+    /// read against.
+    pub(crate) widest: f64,
+}
+
+/// The bound a row implies on one of its vars ([`Activity::implied`]).
+pub(crate) struct Implied {
+    /// The bound, before its relaxation.
+    pub(crate) bound: f64,
+    /// How far outward the bound moves, in the var's units, to hold for
+    /// every point the engine may return.
+    pub(crate) relax: f64,
+    /// Whether it is an upper bound.
+    pub(crate) upper: bool,
+}
+
+/// What an implied bound makes of its var's bounds ([`Implied::tightening`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Tightening {
+    /// Nothing: the bounds are as tight, or tighter by a sliver only.
+    None,
+    /// The bound moves here.
+    To(f64),
+    /// No value is left: a proof of infeasibility.
+    Empty,
+}
+
+impl Implied {
+    /// What the bound, relaxed, makes of a var with the given `emitted` and
+    /// `working` bounds (`(lo, hi)` each).
+    ///
+    /// An `integer` var's is rounded inward and counts where it removes an
+    /// integer from the emitted range; an integral range left empty is a
+    /// proof. A continuous var's counts where it improves the working bound
+    /// by more than ulp-level churn; one that crosses the other working
+    /// bound is a proof beyond `opposite_tol`, the tolerance the engine
+    /// holds the var to that bound within, and nothing within it (the
+    /// solver handles slivers).
+    pub(crate) fn tightening(
+        &self,
+        integer: bool,
+        emitted: (f64, f64),
+        working: (f64, f64),
+        opposite_tol: f64,
+    ) -> Tightening {
+        if !self.bound.is_finite() {
+            return Tightening::None;
+        }
+        // Relaxed outward, and for an integer var rounded inward.
+        let relaxed = if self.upper {
+            self.bound + self.relax
+        } else {
+            self.bound - self.relax
+        };
+        let bound = match (integer, self.upper) {
+            (false, _) => relaxed,
+            (true, true) => relaxed.floor(),
+            (true, false) => relaxed.ceil(),
+        };
+        // A lower bound on a var is an upper bound on its negation: one
+        // rule, read through the sign.
+        let sign = if self.upper { 1.0 } else { -1.0 };
+        let (emitted_hi, working_lo, working_hi) = if self.upper {
+            (emitted.1, working.0, working.1)
+        } else {
+            (-emitted.0, -working.1, -working.0)
+        };
+        let mirrored = sign * bound;
+        if integer {
+            if mirrored < emitted_hi - 0.5 {
+                if mirrored < working_lo - 0.5 {
+                    return Tightening::Empty;
+                }
+                return Tightening::To(bound);
+            }
+        } else if mirrored < working_hi - IMPROVE_REL * mirrored.abs().max(1.0) {
+            if mirrored < working_lo {
+                if working_lo - mirrored > opposite_tol {
+                    return Tightening::Empty;
+                }
+                return Tightening::None;
+            }
+            return Tightening::To(bound);
+        }
+        Tightening::None
+    }
+}
+
+impl Activity {
+    /// The activity range of `terms`, each a `(var, coefficient)`, over the
+    /// box `[lo, hi]`. `bound_tol(var, upper)` is the tolerance within which
+    /// the engine holds the var to its upper bound (`upper`) or its lower.
+    /// A sum of finite terms that leaves the range of `f64` is not a number:
+    /// it compares with nothing, so nothing is decided on it.
+    pub(crate) fn over(
+        terms: impl Iterator<Item = (usize, f64)>,
+        lo: &[f64],
+        hi: &[f64],
+        bound_tol: impl Fn(usize, bool) -> f64,
+    ) -> Activity {
+        let mut act = Activity {
+            l: 0.0,
+            u: 0.0,
+            ninf_l: 0,
+            ninf_u: 0,
+            abs_l: 0.0,
+            abs_u: 0.0,
+            slack_l: 0.0,
+            slack_u: 0.0,
+            widest: 0.0,
+        };
+        // Summed compensated: the round-off of the sums is then that of
+        // their terms, whatever the length of the row.
+        let (mut l, mut u) = (CDouble::default(), CDouble::default());
+        for (v, a) in terms {
+            let (cmin, cmax) = term_range(a, lo[v], hi[v]);
+            if cmin.is_finite() {
+                l.add(cmin);
+                act.abs_l += cmin.abs();
+            } else {
+                act.ninf_l += 1;
+            }
+            if cmax.is_finite() {
+                u.add(cmax);
+                act.abs_u += cmax.abs();
+            } else {
+                act.ninf_u += 1;
+            }
+            // At the minimum corner the var sits at its lower bound when
+            // its coefficient is positive, at its upper bound otherwise.
+            act.slack_l += a.abs() * bound_tol(v, a < 0.0);
+            act.slack_u += a.abs() * bound_tol(v, a > 0.0);
+            act.widest = act.widest.max(cmax - cmin);
+        }
+        act.l = l.value();
+        act.u = u.value();
+        act
+    }
+
+    /// The bound that one side of a row implies on the var of its term
+    /// `a·x`, `x` in `[lo, hi]`, given the row's activity range `self`: its
+    /// upper side `side` (`upper_side`) against the least the rest of the
+    /// row can be, or its lower side against the most. `None` where the rest
+    /// is unbounded on that side.
+    ///
+    /// The bound is relaxed by the row's budget at the corner where it is
+    /// attained (this term at the bound, the rest at its extreme), by the
+    /// round-off of computing the rest by cancellation against this term's
+    /// own range, and by the bound slack, so that it holds for every point
+    /// the engine may return. `side_mag` is the magnitude of the side as the
+    /// engine sees it, `folded` that of the row's terms the activity was not
+    /// taken over, and `budget` the engine's budget for the row at a
+    /// magnitude.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn implied(
+        &self,
+        a: f64,
+        lo: f64,
+        hi: f64,
+        side: f64,
+        upper_side: bool,
+        side_mag: f64,
+        folded: f64,
+        budget: impl Fn(f64) -> f64,
+    ) -> Option<Implied> {
+        let (cmin, cmax) = term_range(a, lo, hi);
+        // The term's own extreme, and the row's on that side.
+        let (own, total, ninf, abs, slack) = if upper_side {
+            (cmin, self.l, self.ninf_l, self.abs_l, self.slack_l)
+        } else {
+            (cmax, self.u, self.ninf_u, self.abs_u, self.slack_u)
+        };
+        let rest = if own.is_finite() {
+            (ninf == 0).then_some(total - own)?
+        } else {
+            (ninf == 1).then_some(total)?
+        };
+        let rest_abs = abs - if own.is_finite() { own.abs() } else { 0.0 };
+        let mag = side_mag + rest_abs.max(0.0) + (side - rest).abs() + folded;
+        Some(Implied {
+            bound: (side - rest) / a,
+            relax: (budget(mag) + ROUNDOFF_FLOOR * abs + slack) / a.abs(),
+            upper: (a > 0.0) == upper_side,
+        })
+    }
 }
 
 pub(crate) fn is_int_domain(d: &VarDomain) -> bool {
